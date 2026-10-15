@@ -4,6 +4,7 @@ import os
 
 class CalendarService:
     def __init__(self, json_path: str):
+        self.json_path = json_path
         if not os.path.exists(json_path):
             self.events = []
         else:
@@ -43,3 +44,40 @@ class CalendarService:
                 return json.dumps(ev, ensure_ascii=False, indent=2)
 
         return f"Событие с ID {event_id!r} не найдено. Сначала выполните поиск событий, чтобы получить корректный ID."
+
+    def _save_to_file(self):
+        """Вспомогательный метод для записи текущего состояния в JSON."""
+        with open(self.json_path, "w", encoding="utf-8") as f:
+            json.dump(self.events, f, ensure_ascii=False, indent=2)
+
+    def add_event(self, date: str, start_time: str, end_time: str, title: str) -> str:
+        """Добавляет событие, проверяет накладки и сохраняет в файл."""
+
+        for ev in self.events:
+            if ev["date"] == date:
+                if not (end_time <= ev["start_time"] or start_time >= ev[
+                    "end_time"]):
+                    return f"Ошибка: накладка с событием {ev['title']} ({ev['start_time']}-{ev['end_time']})"
+
+        new_id_num = 1
+        if self.events:
+            # Пытаемся извлечь число из формата 'ev-01'
+            ids = [int(ev['id'].split('-')[1]) for ev in self.events if
+                   '-' in ev['id']]
+            if ids:
+                new_id_num = max(ids) + 1
+
+        new_event = {
+            "id": f"ev-{new_id_num:02d}",
+            "date": date,
+            "start_time": start_time,
+            "end_time": end_time,
+            "title": title,
+            "description": "",
+            "tags": []
+        }
+
+        self.events.append(new_event)
+        self._save_to_file()
+
+        return f"Событие '{title}' успешно добавлено (ID: {new_event['id']})."
