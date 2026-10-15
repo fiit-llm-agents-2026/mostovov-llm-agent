@@ -7,6 +7,12 @@ from langgraph.graph import END, START, StateGraph, MessagesState
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from schedule.calendar_service import CalendarService
+from langchain.agents import create_agent
+from langgraph.prebuilt import ToolNode
+
+
+PROMPT = "Ты мой личный агент для составления и чтения расписания, составления заметок, назначения задач и встреч."
+
 
 load_dotenv()
 
@@ -47,21 +53,7 @@ def get_event_details(event_id: str) -> str:
 TOOLS = [search_schedule, get_event_details]
 
 model = chat_model("cheap")
-bound_model = model.bind_tools(TOOLS)
-
-
-def call_model(state: MessagesState) -> dict:
-    # Верните только новый ответ: add_messages допишет его в историю.
-    return {"messages": [bound_model.invoke(state["messages"])]}
-
-builder = StateGraph(MessagesState)
-builder.add_node("model", call_model)
-builder.add_node("tools", ToolNode(TOOLS))
-
-builder.add_edge(START, "model")
-builder.add_conditional_edges("model", tools_condition)
-builder.add_edge("tools", "model")
-graph = builder.compile()
+agent = create_agent(model, TOOLS, system_prompt=PROMPT)
 
 if __name__ == "__main__":
     QUESTION = "Что у меня запланировано на 2026-10-08? Расскажи подробно про самую первую пару этого дня."
@@ -80,7 +72,7 @@ if __name__ == "__main__":
         config = {"recursion_limit": 8}
         print(f"Не удалось подключить Langfuse: {e}")
 
-    result = graph.invoke(
+    result = agent.invoke(
         {"messages": [{"role": "user", "content": QUESTION}]},
         config=config
     )
