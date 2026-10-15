@@ -1,5 +1,7 @@
 import os
 from dotenv import load_dotenv
+import json
+import time
 
 from langchain_core.tools import tool
 from langchain.chat_models import init_chat_model
@@ -9,6 +11,9 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from schedule.calendar_service import CalendarService
 from langchain.agents import create_agent
 from langgraph.prebuilt import ToolNode
+from langchain.agents.middleware import wrap_tool_call
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from langfuse import get_client
 
 from src.schedule.task_service import TaskService
 
@@ -56,7 +61,9 @@ def calendar_get_event_details(event_id: str) -> str:
 
 @tool(parse_docstring=True)
 def calendar_add_event(date: str, start_time: str, end_time: str, title: str) -> str:
-    """Создает новую запись в календаре.
+    """
+    Создает новую запись в календаре.
+
     Args:
         date: Дата в формате ГГГГ-ММ-ДД.
         start_time: Время начала ЧЧ:ММ.
@@ -67,7 +74,9 @@ def calendar_add_event(date: str, start_time: str, end_time: str, title: str) ->
 
 @tool(parse_docstring=True)
 def task_create(title: str, description: str, deadline: str, parent_id: str = None) -> str:
-    """Создает задачу в списке дел.
+    """
+    Создает задачу в списке дел.
+
     Args:
         title: Название задачи.
         description: Описание задачи.
@@ -81,14 +90,23 @@ def task_list() -> str:
     """Возвращает список всех текущих задач."""
     return task_service.get_tasks()
 
+@wrap_tool_call
+def log_tool_usage(request, handler):
+    print(f"[Middleware: Tool call] Tool: {request.tool_call['name']}, Args: {request.tool_call['args']}")
+    return handler(request)
+
 TOOLS = [calendar_search_schedule, calendar_get_event_details, calendar_add_event, task_create, task_list]
 
 model = chat_model("cheap")
-agent = create_agent(model, TOOLS, system_prompt=PROMPT)
+agent = create_agent(model, TOOLS, system_prompt=PROMPT, middleware=[log_tool_usage])
 
 if __name__ == "__main__":
+    # for tool in TOOLS:
+    #     schema = convert_to_openai_tool(tool)
+    #     print(f"\nИнструмент: {tool.name}")
+    #     print(json.dumps(schema, indent=2, ensure_ascii=False))
    # QUESTION = "Что у меня запланировано на 2026-10-08? Расскажи подробно про самую первую пару этого дня."
-    QUESTION = "Мне поставили пару на 2026-10-07 на 12:50 полтора часа, также задали домашнее задание -  настроить среду компьютера. Запиши это в мой календарь."
+    QUESTION = "Мне поставили пару на 2026-10-07 на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
 
     print(f"Вопрос пользователя: {QUESTION}\n")
     config = {"recursion_limit": 8}
@@ -103,6 +121,8 @@ if __name__ == "__main__":
         config = {"recursion_limit": 8}
         print(f"Не удалось подключить Langfuse: {e}")
 
+    client = get_client()
+
     result = agent.invoke(
         {"messages": [{"role": "user", "content": QUESTION}]},
         config=config
@@ -111,4 +131,13 @@ if __name__ == "__main__":
     for msg in result["messages"]:
         msg.pretty_print()
 
+    if 'handler' in locals():
+        client.flush()
+        time.sleep(10)
+
+        trace_id = handler.last_trace_id
+        trace_data = client.api.trace.get(trace_id).model_dump_json(indent=1)
+        print(trace_data)
+        with open("runs/session-03-trace.json", "w") as f:
+            f.write(trace_data)
 #    print(graph.get_graph().draw_mermaid())
