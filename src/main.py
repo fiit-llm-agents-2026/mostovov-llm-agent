@@ -1,9 +1,12 @@
 import matplotlib.pyplot as plt
+import json
 import time
+from uuid import uuid4
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langfuse import get_client
+from langgraph.types import Command
 
 from src.database.migrations import upgrade_database
 
@@ -23,26 +26,69 @@ from src.agent.runtime import close_runtime, create_graph
 #     print(f"Количество сообщений в истории для {thread_id}: {len(snapshot.values['messages'])}")
 
 def generate_messages():
-    #     QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
-
-    messages = [
-        # =====================================
-        # ПОЛЬЗОВАТЕЛЬ A — ПЕРВЫЙ ЧАТ
-        # =====================================
-
+    """Return a small create, inspect, and confirmed-delete demo conversation."""
+    demo_id = uuid4().hex[:8]
+    thread_id = f"delete-confirmation-demo-{demo_id}"
+    title = f"Демо удаления HITL {demo_id}"
+    return [
         {
-            "user_id": "user_A",
-            "thread_id": "user_A_chat_1",
-            "text": (
-                "Проверь что у тебя работают функции для задач. Поставь какую нибудь любую задачу, а следующим запросом попробуй её получить, потом попробуй удалить. И выведи мне результат"
-            ),
-        }
+            "user_id": "local-demo-user",
+            "thread_id": thread_id,
+            "text": f"Создай задачу с названием '{title}', описанием 'Проверка подтверждения удаления' и без дедлайна.",
+        },
+        {
+            "user_id": "local-demo-user",
+            "thread_id": thread_id,
+            "text": f"Найди задачу '{title}' и покажи её подробности.",
+        },
+        {
+            "user_id": "local-demo-user",
+            "thread_id": thread_id,
+            "text": f"Удали задачу '{title}'. Перед удалением обязательно запроси подтверждение.",
+        },
     ]
 
-    return messages
+
+def run_streaming_turn(app, user_text: str, config: dict):
+    value = {"messages": [HumanMessage(content=user_text)]}
+    while True:
+        paused_for_confirmation = False
+        for mode, event in app.stream(
+            value,
+            config=config,
+            stream_mode=["messages", "updates"],
+        ):
+            if mode == "messages":
+                chunk, _metadata = event
+                if isinstance(chunk, AIMessageChunk) and chunk.text:
+                    print(chunk.text, end="", flush=True)
+            elif "__interrupt__" in event:
+                pause = event["__interrupt__"][0].value
+                print("\n\nТребуется подтверждение действия:")
+                print(json.dumps(pause, ensure_ascii=False, indent=2))
+                answer = input("Подтвердить удаление? [y/N]: ").strip().lower()
+                decision = "approve" if answer in {"y", "yes", "д", "да"} else "reject"
+                value = Command(resume={"type": decision})
+                paused_for_confirmation = True
+                print(f"Решение: {'подтверждено' if decision == 'approve' else 'отклонено'}\n")
+            else:
+                for delta in event.values():
+                    for message in (delta or {}).get("messages", []):
+                        if isinstance(message, AIMessage) and message.tool_calls:
+                            for call in message.tool_calls:
+                                args = json.dumps(call.get("args", {}), ensure_ascii=False)
+                                print(f"\n[Вызов инструмента {call['name']}: {args}]")
+                        elif isinstance(message, ToolMessage):
+                            print(f"\n[Результат {message.name}]: {message.content}")
+        if not paused_for_confirmation:
+            break
+    print()
+    return app.get_state(config).values
 
 if __name__ == "__main__":
-    upgrade_database()
+    print("--start update db--")
+    #upgrade_database()
+    print("--update end--")
     thread_id = "default-session-001"
     user_id = "default-user-001"
     config = {
@@ -93,30 +139,18 @@ if __name__ == "__main__":
             "user_id": user_id,
         }
 
-        res_sum = sum_app.invoke(
-            {
-                "messages": [
-                    HumanMessage(content=msg_content)
-                ]
-            },
-            config=config
-        )
+        res_sum = run_streaming_turn(sum_app, msg_content, config)
 
         if handler is not None:
             trace_ids_sum.append(handler.last_trace_id)
 
         last_msg = res_sum["messages"][-1]
-
-        print(
-            f"Ответ агента: "
-            f"{getattr(last_msg, 'content', 'No content')}"
-        )
+        if not getattr(last_msg, "content", None):
+            print("Ответ агента завершён.")
 
         time.sleep(2)
 
     print("\n========== TOOL CALLS DEBUG ==========")
-    from langchain_core.messages import AIMessage, ToolMessage
-
     for message in res_sum["messages"]:
         if isinstance(message, AIMessage) and message.tool_calls:
             for call in message.tool_calls:

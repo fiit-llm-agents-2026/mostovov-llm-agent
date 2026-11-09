@@ -14,6 +14,7 @@ from telegram.ext import (
 from src.bot.handlers import (
     callback_menu,
     clear_chat,
+    delete_decision,
     end_chat,
     error_handler,
     handle_message,
@@ -61,6 +62,7 @@ def create_application(token: str, graph: object, checkpointer: object) -> Appli
     application.add_handler(CommandHandler("end", end_chat, filters=private_chat))
     application.add_handler(CommandHandler("status", status, filters=private_chat))
     application.add_handler(CallbackQueryHandler(callback_menu, pattern=r"^chat:"))
+    application.add_handler(CallbackQueryHandler(delete_decision, pattern=r"^delete:"))
     application.add_handler(
         MessageHandler(private_chat & filters.TEXT & ~filters.COMMAND, handle_message)
     )

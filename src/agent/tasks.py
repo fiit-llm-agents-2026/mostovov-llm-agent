@@ -3,6 +3,7 @@ from typing import Any
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolNode, ToolRuntime
+from langgraph.types import interrupt
 
 from src.database.session import get_default_session_factory
 from src.schedule.calendar_service import CalendarService
@@ -53,7 +54,18 @@ def calendar_add_event(date: str, start_time: str, end_time: str, title: str,
 
 @tool
 def calendar_delete_event(event_id: str, *, runtime: ToolRuntime) -> str:
-    """Удаляет событие по его ID."""
+    """Запрашивает подтверждение и удаляет событие по его ID."""
+    details = _calendar(runtime).get_event_details(event_id)
+    if details.startswith("Ошибка:"):
+        return details
+    decision = interrupt({
+        "action": "delete_calendar_event",
+        "event_id": event_id,
+        "details": details,
+        "allowed_decisions": ["approve", "reject"],
+    })
+    if not isinstance(decision, dict) or decision.get("type") != "approve":
+        return f"Удаление события {event_id} отменено пользователем. Событие не удалено."
     return _calendar(runtime).delete_event(event_id)
 
 
@@ -122,7 +134,18 @@ def task_update(task_id: str, title: str | None = None, description: str | None 
 
 @tool
 def task_delete(task_id: str, *, runtime: ToolRuntime) -> str:
-    """Удаляет задачу по её ID."""
+    """Запрашивает подтверждение и удаляет задачу по её ID."""
+    details = _tasks(runtime).get_task_by_id(task_id)
+    if details.startswith("Ошибка:"):
+        return details
+    decision = interrupt({
+        "action": "delete_task",
+        "task_id": task_id,
+        "details": details,
+        "allowed_decisions": ["approve", "reject"],
+    })
+    if not isinstance(decision, dict) or decision.get("type") != "approve":
+        return f"Удаление задачи {task_id} отменено пользователем. Задача не удалена."
     return _tasks(runtime).delete_task(task_id)
 
 

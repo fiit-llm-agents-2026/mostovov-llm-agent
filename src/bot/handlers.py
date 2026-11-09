@@ -5,6 +5,7 @@ import textwrap
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.types import Command
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
@@ -211,6 +212,48 @@ async def _send_answer(update: Update, status_message: Any, answer: str) -> None
         await update.effective_message.reply_text(chunk)
 
 
+async def delete_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Resume a pending delete only after the same Telegram user chooses a decision."""
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    await query.answer()
+    user_id, chat_id = _identity(update)
+    graph, _, sessions = _services(context)
+    thread_id = await asyncio.to_thread(sessions.get_or_create, user_id, chat_id)
+    config = {
+        "configurable": {"thread_id": thread_id, "user_id": str(user_id)},
+        "recursion_limit": 20,
+        "metadata": {"source": "telegram", "telegram_user_id": user_id},
+    }
+    try:
+        snapshot = await asyncio.to_thread(graph.get_state, config)
+        pending = [item.value for item in snapshot.interrupts]
+        if not any(item.get("action") in {"delete_task", "delete_calendar_event"} for item in pending):
+            await _edit_status(query.message, "Это подтверждение уже обработано или устарело.")
+            return
+
+        approved = query.data == "delete:approve"
+        await _edit_status(query.message, "⏳ Удаляю запись…" if approved else "↩️ Удаление отменено.")
+        if not approved:
+            result = await asyncio.to_thread(
+                graph.invoke,
+                Command(resume={"type": "reject"}),
+                config,
+            )
+        else:
+            result = await asyncio.to_thread(
+                graph.invoke,
+                Command(resume={"type": "approve"}),
+                config,
+            )
+        answer = _message_text(result["messages"][-1])
+        await _send_answer(update, query.message, answer or "Готово.")
+    except Exception:
+        logger.exception("Could not resume delete confirmation for Telegram user %s", user_id)
+        await _edit_status(query.message, "⚠️ Не получилось обработать подтверждение. Проверь журналы приложения.")
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     incoming = update.effective_message
     if incoming is None or not incoming.text:
@@ -252,6 +295,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     graph_task = asyncio.create_task(asyncio.to_thread(run_graph))
     answer = ""
     failure: Exception | None = None
+    awaiting_delete_confirmation = False
     try:
         while True:
             kind, value = await event_queue.get()
@@ -259,6 +303,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 break
             if kind == "error":
                 failure = value
+                continue
+            if "__interrupt__" in value:
+                pause = value["__interrupt__"][0].value
+                action = pause.get("action")
+                if action in {"delete_task", "delete_calendar_event"}:
+                    awaiting_delete_confirmation = True
+                    title = "задачу" if action == "delete_task" else "событие календаря"
+                    keyboard = InlineKeyboardMarkup([[
+                        InlineKeyboardButton("✅ Удалить", callback_data="delete:approve"),
+                        InlineKeyboardButton("↩️ Отмена", callback_data="delete:reject"),
+                    ]])
+                    await status_message.edit_text(
+                        f"Подтвердите удаление ({title}):\n{pause.get('details', '')}",
+                        reply_markup=keyboard,
+                    )
                 continue
             for node_result in value.values():
                 if not isinstance(node_result, dict):
@@ -276,6 +335,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await graph_task
         if failure is not None:
             raise failure
+        if awaiting_delete_confirmation:
+            return
         if not answer:
             raise RuntimeError("Agent completed without a text response")
         await _send_answer(update, status_message, answer)
