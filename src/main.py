@@ -1,6 +1,6 @@
 import os
 
-import plt
+import matplotlib.pyplot as plt
 from dotenv import load_dotenv
 import json
 import time
@@ -13,6 +13,7 @@ from langgraph.graph import MessagesState, StateGraph, START, END
 from langchain_core.messages import RemoveMessage, SystemMessage, HumanMessage
 
 from src.agent.AgentState import AgentState
+from src.database.migrations import upgrade_database
 from src.agent.tasks import (
     calendar_search_schedule, calendar_get_event_details,
     calendar_add_event, task_create, task_list, LoggingToolNode,
@@ -193,7 +194,6 @@ def create_graph(use_summary=False):
         checkpointer=SqliteSaver(conn),
         store=STORE,
     )
-#app = create_graph(True)
 
 # def run_chat(user_input: str, thread_id: str, config):
 #     print(f"\n--- Разговор: {thread_id} ---")
@@ -206,84 +206,27 @@ def create_graph(use_summary=False):
 #     snapshot = app.get_state(config)
 #     print(f"Количество сообщений в истории для {thread_id}: {len(snapshot.values['messages'])}")
 
-
-# def generate_messages():
-#     QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
-#
-#     messages = []
-#     messages.append("какое завтра число? И какое сейчас время?")
-#     # for i in range(7):
-#     #     messages.append(
-#     #         f"Запомни: мой любимый цвет номер {i} — это оттенок {1000 + i * 3 - 7 * i + 987 - i ** 2}. Это важный факт.")
-#     #
-#     # # for i in range(0):
-#     # #     messages.append(f"Просто общаемся, не обращай внимание, ход диалога номер {30 + i}")
-#     #
-#     # messages.append("Какой у меня был любимый цвет под номером 5?")
-#     # messages.append("А под номером 2?")
-#     return messages
-
 def generate_messages():
+    #     QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
 
     messages = [
-        # # =====================================
-        # # ПОЛЬЗОВАТЕЛЬ A — ПЕРВЫЙ ЧАТ
-        # # =====================================
-        #
-        # {
-        #     "user_id": "user_A",
-        #     "thread_id": "user_A_chat_1",
-        #     "text": (
-        #         "Запомни на будущее: "
-        #         "я предпочитаю Python для примеров программирования. "
-        #         "Используй именно этот язык в следующих разговорах."
-        #     ),
-        # },
-        #
-        # # =====================================
-        # # ПОЛЬЗОВАТЕЛЬ A — ВТОРОЙ ЧАТ
-        # # =====================================
-        #
-        # {
-        #     "user_id": "user_A",
-        #     "thread_id": "user_A_chat_2",
-        #     "text": (
-        #         "Какой язык программирования я предпочитаю "
-        #         "для примеров кода?"
-        #     ),
-        # },
-
         # =====================================
-        # ПОЛЬЗОВАТЕЛЬ B — ПЕРВЫЙ ЧАТ
+        # ПОЛЬЗОВАТЕЛЬ A — ПЕРВЫЙ ЧАТ
         # =====================================
 
         {
-            "user_id": "user_C1",
-            "thread_id": "user_C1_chat_1",
+            "user_id": "user_A",
+            "thread_id": "user_A_chat_1",
             "text": (
-                "Запомни на будущее: "
-                "я предпочитаю JavaScript для примеров программирования. "
-                "Используй именно этот язык в следующих разговорах."
+                "Проверь что у тебя работают функции для задач. Поставь какую нибудь любую задачу, а следующим запросом попробуй её получить, потом попробуй удалить. И выведи мне результат"
             ),
-        },
-
-        # =====================================
-        # ПОЛЬЗОВАТЕЛЬ B — ВТОРОЙ ЧАТ
-        # =====================================
-
-        {
-            "user_id": "user_C1",
-            "thread_id": "user_C1_chat_2",
-            "text": (
-                "Какой язык программирования я предпочитаю "
-                "для примеров кода?"
-            ),
-        },
+        }
     ]
 
     return messages
 
 if __name__ == "__main__":
+    upgrade_database()
     thread_id = "default-session-001"
     user_id = "default-user-001"
     config = {
@@ -296,6 +239,7 @@ if __name__ == "__main__":
    # QUESTION = "Что у меня запланировано на 2026-10-08? Расскажи подробно про самую первую пару этого дня."
    # QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
 
+    handler = None
     try:
         from langfuse.langchain import CallbackHandler
 
@@ -317,21 +261,6 @@ if __name__ == "__main__":
 
     trace_ids_full = []
     trace_ids_sum = []
-    test_response = bound_model.invoke([
-        SystemMessage(
-            content=(
-                "Это технический тест. "
-                "Обязательно вызови инструмент search_memory. "
-                "Найди все сохранённые предпочтения пользователя."
-            )
-        ),
-        HumanMessage(content="Найди мои сохранённые предпочтения.")
-    ])
-
-    print("\n========== РЕЗУЛЬТАТ ТЕСТА ==========")
-    print("Ответ:", test_response.content)
-    print("Вызовы инструментов:", test_response.tool_calls)
-
     for i, msg in enumerate(generate_messages()):
         user_id = msg["user_id"]
         thread_id = msg["thread_id"]
@@ -357,7 +286,7 @@ if __name__ == "__main__":
             config=config
         )
 
-        if handler:
+        if handler is not None:
             trace_ids_sum.append(handler.last_trace_id)
 
         last_msg = res_sum["messages"][-1]
@@ -383,58 +312,6 @@ if __name__ == "__main__":
             print("Содержимое:", message.content)
             print("Статус:", getattr(message, "status", None))
 
-    # ==========================================
-    # ПРОВЕРКА ДОЛГОСРОЧНОЙ ПАМЯТИ
-    # ==========================================
-
-    def get_user_memories(user_id):
-
-        return STORE.search(
-            ("agent_memory", user_id),
-            limit=100
-        )
-
-
-    memories_A = get_user_memories("user_A")
-    memories_B = get_user_memories("user_B")
-
-    print("\n========== ПРОВЕРКА ПАМЯТИ ==========")
-
-    print("\nПользователь A:")
-    for item in memories_A:
-        print(item.key, item.value)
-    print("\nПользователь B:")
-    for item in memories_B:
-        print(item.key, item.value)
-
-    # Проверяем наличие правильных предпочтений
-    content_A = " ".join(
-        item.value["content"] for item in memories_A
-    ).lower()
-
-    content_B = " ".join(
-        item.value["content"] for item in memories_B
-    ).lower()
-
-    assert "python" in content_A, (
-        "Ошибка: Python не найден в памяти пользователя A"
-    )
-
-    assert "javascript" in content_B, (
-        "Ошибка: JavaScript не найден в памяти пользователя B"
-    )
-
-    # Проверяем, что пользователи не перепутали предпочтения
-    assert "javascript" not in content_A, (
-        "Ошибка: память пользователя A содержит JavaScript"
-    )
-
-    assert "python" not in content_B, (
-        "Ошибка: память пользователя B содержит Python"
-    )
-
-    print("\nИзоляция пользователей: PASS")
-    print("Сохранение предпочтений: PASS")
     #-------------------------------------------------------------------
 
     def get_tokens_for_traces(client, trace_ids):

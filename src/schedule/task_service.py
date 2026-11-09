@@ -1,185 +1,159 @@
 import json
-import os
+import logging
+from datetime import date
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.database.session import get_default_session_factory, session_scope
+from src.schedule.models import Task
+from src.schedule.repositories import TaskRepository
+
+logger = logging.getLogger("app.schedule.tasks")
+
+
+def _numeric_id(task_id: str) -> int:
+    prefix, value = task_id.strip().split("-", maxsplit=1)
+    if prefix != "task" or not value.isdigit():
+        raise ValueError(f"Invalid task id: {task_id!r}")
+    return int(value)
+
 
 class TaskService:
-    def __init__(self, json_path: str):
-        self.json_path = json_path
-        self.tasks = []
-        if os.path.exists(json_path):
-            with open(json_path, "r", encoding="utf-8") as f:
-                try:
-                    self.tasks = json.load(f)
-                except json.JSONDecodeError:
-                    self.tasks = []
+    """Task use cases backed by a SQLAlchemy session factory."""
 
-    def _save_to_file(self):
-        """Вспомогательный метод для сохранения изменений в JSON."""
-        with open(self.json_path, "w", encoding="utf-8") as f:
-            json.dump(self.tasks, f, ensure_ascii=False, indent=2)
+    def __init__(self, session_factory: sessionmaker[Session] | str | None = None, user_id: str = "local"):
+        # The path argument keeps the pre-refactor agent wiring import-compatible.
+        self._session_factory = session_factory if callable(session_factory) else get_default_session_factory()
+        self._user_id = user_id
 
-    def create_task(self, title: str, description: str, deadline: str, parent_id: str = None) -> str:
-        new_id_num = 1
-        if self.tasks:
-            ids = [int(t['id'].split('-')[1]) for t in self.tasks if
-                   '-' in t['id']]
-            if ids:
-                new_id_num = max(ids) + 1
-
-        tid = f"task-{new_id_num:02d}"
-
-        new_task = {
-            "id": tid,
-            "title": title.strip(),
-            "description": description.strip(),
-            "deadline": deadline.strip(),
-            "parent_id": parent_id.strip() if parent_id else None,
-            "status": "pending"
-        }
-
-        self.tasks.append(new_task)
-        self._save_to_file()
-        return f"Задача '{title}' создана (ID: {tid})."
+    def create_task(self, title: str, description: str = "", deadline: str = "", parent_id: str | None = None) -> str:
+        try:
+            with session_scope(self._session_factory) as session:
+                parent_numeric_id = _numeric_id(parent_id) if parent_id else None
+                if parent_numeric_id is not None and TaskRepository(session, self._user_id).get(parent_numeric_id) is None:
+                    return f"Ошибка: родительская задача {parent_id!r} не найдена."
+                task = Task(
+                    user_id=self._user_id,
+                    title=title.strip(),
+                    description=description.strip(),
+                    deadline=date.fromisoformat(deadline.strip()) if deadline.strip() else None,
+                    parent_id=parent_numeric_id,
+                )
+                session.add(task)
+                session.flush()
+                result = f"Задача '{task.title}' создана (ID: {task.public_id})."
+            return result
+        except Exception:
+            logger.exception("Failed to create task for user %s", self._user_id)
+            raise
 
     def get_tasks(self, status_filter: str = "all") -> str:
-        """Возвращает список задач. Может фильтровать по статусу: 'pending', 'completed', 'all'."""
-        filtered = self.tasks
-        if status_filter in ["pending", "completed"]:
-            filtered = [t for t in self.tasks if t["status"] == status_filter]
-
-        if not filtered:
-            return f"Задач со статусом '{status_filter}' не найдено."
-
-        lines = []
-        for t in filtered:
-            status_mark = "[ ]" if t["status"] == "pending" else "[X]"
-            parent_info = f" | Подзадача для {t['parent_id']}" if t[
-                "parent_id"] else ""
-            lines.append(
-                f"{status_mark} ID: {t['id']} | {t['title']} (Дедлайн: {t['deadline']}){parent_info}")
-
-        return "\n".join(lines)
+        with session_scope(self._session_factory) as session:
+            tasks = TaskRepository(session, self._user_id).list(status_filter)
+            if not tasks:
+                return f"Задач со статусом '{status_filter}' не найдено."
+            return "\n".join(
+                f"{'[X]' if task.status == 'completed' else '[ ]'} ID: {task.public_id} | "
+                f"{task.title} (Дедлайн: {task.deadline.isoformat() if task.deadline else 'не задан'})"
+                f"{f' | Подзадача для task-{task.parent_id:02d}' if task.parent_id else ''}"
+                for task in tasks
+            )
 
     def complete_task(self, task_id: str) -> str:
-        """Отмечает задачу и все её подзадачи как выполненные."""
-        tid = task_id.strip()
-        target_task = None
+        numeric_id = _numeric_id(task_id)
+        with session_scope(self._session_factory) as session:
+            repository = TaskRepository(session, self._user_id)
+            task = repository.get(numeric_id)
+            if task is None:
+                return f"Ошибка: Задача с ID '{task_id}' не найдена."
+            task.status = "completed"
+            subtasks = repository.children(numeric_id)
+            completed_count = 0
+            for subtask in subtasks:
+                if subtask.status != "completed":
+                    subtask.status = "completed"
+                    completed_count += 1
+            suffix = f" и её подзадач ({completed_count} шт.)" if completed_count else ""
+            return f"Успех: Статус задачи '{task.title}' (ID: {task.public_id}){suffix} изменен на 'Выполнено'."
 
-        for t in self.tasks:
-            if t["id"] == tid:
-                target_task = t
-                break
-
-        if not target_task:
-            return f"Ошибка: Задача с ID '{task_id}' не найдена."
-
-        target_task["status"] = "completed"
-
-        # Автоматически закрываем все дочерние подзадачи
-        subtasks_count = 0
-        for t in self.tasks:
-            if t["parent_id"] == tid and t["status"] != "completed":
-                t["status"] = "completed"
-                subtasks_count += 1
-
-        self._save_to_file()
-
-        sub_msg = f" и её подзадач ({subtasks_count} шт.)" if subtasks_count > 0 else ""
-        return f"Успех: Статус задачи '{target_task['title']}' (ID: {tid}){sub_msg} изменен на 'Выполнено'."
-
-    def update_task(self, task_id: str, title: str = None,
-                    description: str = None, deadline: str = None,
-                    parent_id: str = None) -> str:
-        """Обновляет любые поля задачи по её ID. Передавайте только те поля, которые нужно изменить."""
-        tid = task_id.strip()
-        for t in self.tasks:
-            if t["id"] == tid:
-                if title is not None: t["title"] = title.strip()
-                if description is not None: t[
-                    "description"] = description.strip()
-                if deadline is not None: t["deadline"] = deadline.strip()
-                if parent_id is not None: t[
-                    "parent_id"] = parent_id.strip() if parent_id else None
-
-                self._save_to_file()
-                return f"Успех: Задача {tid} успешно обновлена."
-
-        return f"Ошибка: Задача с ID '{task_id}' не найдена."
+    def update_task(self, task_id: str, title: str | None = None, description: str | None = None,
+                    deadline: str | None = None, parent_id: str | None = None) -> str:
+        numeric_id = _numeric_id(task_id)
+        with session_scope(self._session_factory) as session:
+            repository = TaskRepository(session, self._user_id)
+            task = repository.get(numeric_id)
+            if task is None:
+                return f"Ошибка: Задача с ID '{task_id}' не найдена."
+            if title is not None:
+                task.title = title.strip()
+            if description is not None:
+                task.description = description.strip()
+            if deadline is not None:
+                task.deadline = date.fromisoformat(deadline.strip()) if deadline.strip() else None
+            if parent_id is not None:
+                new_parent_id = _numeric_id(parent_id) if parent_id.strip() else None
+                if new_parent_id == numeric_id:
+                    return "Ошибка: задача не может быть родителем самой себе."
+                if new_parent_id is not None and repository.get(new_parent_id) is None:
+                    return f"Ошибка: родительская задача {parent_id!r} не найдена."
+                task.parent_id = new_parent_id
+            return f"Успех: Задача {task.public_id} успешно обновлена."
 
     def delete_task(self, task_id: str) -> str:
-        """Удаляет задачу по её ID. Если у задачи есть подзадачи, они становятся самостоятельными (parent_id зануляется)."""
-        tid = task_id.strip()
-        for i, t in enumerate(self.tasks):
-            if t["id"] == tid:
-                deleted_title = t["title"]
-                self.tasks.pop(i)
-
-                # Обработка подзадач оставшихся без родителя
-                for sub in self.tasks:
-                    if sub["parent_id"] == tid:
-                        sub["parent_id"] = None
-
-                self._save_to_file()
-                return f"Успех: Задача '{deleted_title}' (ID: {tid}) удалена."
-
-        return f"Ошибка: Задача с ID '{task_id}' не найдена для удаления."
+        numeric_id = _numeric_id(task_id)
+        with session_scope(self._session_factory) as session:
+            repository = TaskRepository(session, self._user_id)
+            task = repository.get(numeric_id)
+            if task is None:
+                return f"Ошибка: Задача с ID '{task_id}' не найдена для удаления."
+            title, public_id = task.title, task.public_id
+            for subtask in repository.children(numeric_id):
+                subtask.parent_id = None
+            session.delete(task)
+            return f"Успех: Задача '{title}' (ID: {public_id}) удалена."
 
     def get_subtasks(self, parent_id: str) -> str:
-        """Возвращает дерево подзадач для конкретного parent_id."""
-        pid = parent_id.strip()
-        subtasks = [t for t in self.tasks if t["parent_id"] == pid]
-
-        if not subtasks:
-            return f"У задачи {pid} нет подзадач."
-
-        lines = [f"Подзадачи для {pid}:"]
-        for t in subtasks:
-            status_mark = "[ ]" if t["status"] == "pending" else "[X]"
-            lines.append(
-                f"  {status_mark} ID: {t['id']} | {t['title']} (Дедлайн: {t['deadline']})")
-
-        return "\n".join(lines)
+        numeric_id = _numeric_id(parent_id)
+        with session_scope(self._session_factory) as session:
+            subtasks = TaskRepository(session, self._user_id).children(numeric_id)
+            if not subtasks:
+                return f"У задачи {parent_id} нет подзадач."
+            lines = [f"Подзадачи для {parent_id}:"]
+            lines.extend(
+                f"  {'[X]' if task.status == 'completed' else '[ ]'} ID: {task.public_id} | "
+                f"{task.title} (Дедлайн: {task.deadline.isoformat() if task.deadline else 'не задан'})"
+                for task in subtasks
+            )
+            return "\n".join(lines)
 
     def get_task_by_id(self, task_id: str) -> str:
-        """Возвращает детальную информацию о конкретной задаче в формате JSON-строки."""
-        tid = task_id.strip()
-        for t in self.tasks:
-            if t["id"] == tid:
-                return json.dumps(t, ensure_ascii=False, indent=2)
-        return f"Ошибка: Задача с ID '{task_id}' не найдена."
+        with session_scope(self._session_factory) as session:
+            task = TaskRepository(session, self._user_id).get(_numeric_id(task_id))
+            if task is None:
+                return f"Ошибка: Задача с ID '{task_id}' не найдена."
+            return json.dumps({
+                "id": task.public_id, "title": task.title, "description": task.description,
+                "deadline": task.deadline.isoformat() if task.deadline else None,
+                "parent_id": f"task-{task.parent_id:02d}" if task.parent_id else None,
+                "status": task.status,
+            }, ensure_ascii=False, indent=2)
 
-    def get_tasks_in_date_range(self, start_date: str = None,
-                                end_date: str = None) -> str:
-        """
-        Фильтрует задачи по дедлайну в диапазоне дат от start_date до end_date (включительно).
-        Формат дат: 'ГГГГ-ММ-ДД'. Если один из параметров None, то диапазон открыт с этой стороны.
-        """
-        if not self.tasks:
-            return "Список задач пуст."
-
-        filtered = []
-        for t in self.tasks:
-            deadline_str = t["deadline"].strip()
-
-            # Если у задачи некорректный формат или нет дедлайна, пропускаем при строгой фильтрации
-            if not deadline_str:
-                continue
-
-            # Посимвольное сравнение строк в формате YYYY-MM-DD работает корректно
-            match_start = (start_date is None) or (
-                        deadline_str >= start_date.strip())
-            match_end = (end_date is None) or (deadline_str <= end_date.strip())
-
-            if match_start and match_end:
-                filtered.append(t)
-
-        if not filtered:
-            return f"Задач в диапазоне дат с {start_date} по {end_date} не найдено."
-
-        lines = [
-            f"Задачи в диапазоне {start_date or '...'} — {end_date or '...'}:"]
-        for t in filtered:
-            status_mark = "" if t["status"] == "pending" else "[X]"
-            lines.append(
-                f"  {status_mark} ID: {t['id']} | {t['title']} (Дедлайн: {t['deadline']})")
-
-        return "\n".join(lines)
+    def get_tasks_in_date_range(self, start_date: str | None = None, end_date: str | None = None) -> str:
+        start = date.fromisoformat(start_date.strip()) if start_date else None
+        end = date.fromisoformat(end_date.strip()) if end_date else None
+        with session_scope(self._session_factory) as session:
+            query = select(Task).where(Task.user_id == self._user_id, Task.deadline.is_not(None))
+            if start is not None:
+                query = query.where(Task.deadline >= start)
+            if end is not None:
+                query = query.where(Task.deadline <= end)
+            tasks = list(session.scalars(query.order_by(Task.deadline, Task.id)))
+            if not tasks:
+                return f"Задач в диапазоне дат с {start_date} по {end_date} не найдено."
+            lines = [f"Задачи в диапазоне {start_date or '...'} — {end_date or '...'}:"]
+            lines.extend(
+                f"  {'[X]' if task.status == 'completed' else ''} ID: {task.public_id} | "
+                f"{task.title} (Дедлайн: {task.deadline.isoformat()})" for task in tasks
+            )
+            return "\n".join(lines)
