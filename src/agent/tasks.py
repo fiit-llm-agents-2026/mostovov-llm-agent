@@ -62,8 +62,12 @@ def calendar_delete_event(event_id: str, *, runtime: ToolRuntime) -> str:
         "action": "delete_calendar_event",
         "event_id": event_id,
         "details": details,
-        "allowed_decisions": ["approve", "reject"],
+        "allowed_decisions": ["approve", "reject", "edit"],
     })
+
+    if isinstance(decision, dict) and decision.get("type") == "edit":
+        comment = decision.get("comment", "")
+        return f"Пользователь запросил изменение/отменил удаление события {event_id} с комментарием: '{comment}'. Учти этот комментарий и предложи альтернативное действие."
     if not isinstance(decision, dict) or decision.get("type") != "approve":
         return f"Удаление события {event_id} отменено пользователем. Событие не удалено."
     return _calendar(runtime).delete_event(event_id)
@@ -142,8 +146,12 @@ def task_delete(task_id: str, *, runtime: ToolRuntime) -> str:
         "action": "delete_task",
         "task_id": task_id,
         "details": details,
-        "allowed_decisions": ["approve", "reject"],
+        "allowed_decisions": ["approve", "reject", "edit"],
     })
+
+    if isinstance(decision, dict) and decision.get("type") == "edit":
+        comment = decision.get("comment", "")
+        return f"Пользователь запросил изменение/отменил удаление задачи {task_id} с комментарием: '{comment}'. Учти этот комментарий и предложи альтернативное действие."
     if not isinstance(decision, dict) or decision.get("type") != "approve":
         return f"Удаление задачи {task_id} отменено пользователем. Задача не удалена."
     return _tasks(runtime).delete_task(task_id)

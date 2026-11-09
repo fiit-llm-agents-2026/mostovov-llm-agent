@@ -32,12 +32,12 @@ def generate_messages():
     title = f"Демо удаления HITL {demo_id}"
     return [
         {
-            "user_id": "local-demo-user",
+            "user_id": "local-demo-user2",
             "thread_id": thread_id,
             "text": f"Создай задачу с названием '{title}', описанием 'Проверка подтверждения удаления' и без дедлайна.",
         },
         {
-            "user_id": "local-demo-user",
+            "user_id": "local-demo-user2",
             "thread_id": thread_id,
             "text": f"Найди задачу '{title}' и покажи её подробности.",
         },
@@ -66,9 +66,22 @@ def run_streaming_turn(app, user_text: str, config: dict):
                 pause = event["__interrupt__"][0].value
                 print("\n\nТребуется подтверждение действия:")
                 print(json.dumps(pause, ensure_ascii=False, indent=2))
-                answer = input("Подтвердить удаление? [y/N]: ").strip().lower()
-                decision = "approve" if answer in {"y", "yes", "д", "да"} else "reject"
-                value = Command(resume={"type": decision})
+                answer = input("Подтвердить удаление? [y/N] или [e] для внесения комментария: ").strip().lower()
+
+                if answer in {"e", "е", "edit"}:
+                    decision = "edit"
+                    comment = input("Введи комментарий для модели: ").strip()
+                    resume_payload = {"type": "edit", "comment": comment}
+                    print(f"Решение: запрос на изменение с комментарием: '{comment}'\n")
+                elif answer in {"y", "yes", "д", "да"}:
+                    decision = "approve"
+                    resume_payload = {"type": "approve"}
+                    print("Решение: подтверждено\n")
+                else:
+                    decision = "reject"
+                    resume_payload = {"type": "reject"}
+                    print("Решение: отклонено\n")
+                value = Command(resume=resume_payload)
                 paused_for_confirmation = True
                 print(f"Решение: {'подтверждено' if decision == 'approve' else 'отклонено'}\n")
             else:
