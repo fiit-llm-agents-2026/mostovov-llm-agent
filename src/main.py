@@ -15,18 +15,53 @@ from langchain_core.messages import RemoveMessage, SystemMessage, HumanMessage
 from src.agent.AgentState import AgentState
 from src.agent.tasks import (
     calendar_search_schedule, calendar_get_event_details,
-    calendar_add_event, task_create, task_list, LoggingToolNode
+    calendar_add_event, task_create, task_list, LoggingToolNode,
+    calendar_delete_event, calendar_update_event_details,
+    calendar_reschedule_event, calendar_get_free_slots, task_update,
+    task_delete, task_list_subtasks, task_get_details, task_list_by_date_range,
+    task_complete, time_get_remaining_hours_today, time_get_days_in_month,
+    time_calculate_days_from_now, time_get_current_time
 )
 
 import sqlite3
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from langchain_openai import OpenAIEmbeddings
+from langgraph.store.sqlite import SqliteStore
+
+from langmem import (
+    create_manage_memory_tool,
+    create_search_memory_tool,
+)
 
 load_dotenv()
 
-PROMPT = "Ты мой личный агент для составления и чтения расписания, составления заметок, назначения задач и встреч."
-TOOLS = [calendar_search_schedule, calendar_get_event_details, calendar_add_event, task_create, task_list]
-TOOL_NODE = LoggingToolNode(TOOLS)
+PROMPT = (
+    "Ты — продвинутый ИИ-агент, личный ассистент по управлению временем, расписанием и задачами.\n"
+    "В твоем распоряжении есть три группы инструментов:\n"
+    "1. ВРЕМЯ (time_...): Используй их ВСЕГДА, когда пользователь использует относительные слова "
+    "('сегодня', 'завтра', 'в пятницу', 'через 3 дня'). Ты обязан сначала узнать точную дату, прежде чем вызывать календарь или задачи.\n"
+    "2. КАЛЕНДАРЬ (calendar_...): Используй для управления сеткой дня, встреч, пар и событий. Перед назначением "
+    "встречи обязательно проверяй свободные слоты.\n"
+    "3. ЗАДАЧИ (task_...): Используй для To-Do списков, подзадач и дедлайнов.\n\n"
+    "ПРАВИЛО РАБОТЫ С ОТНОСИТЕЛЬНЫМ ВРЕМЕНЕМ:\n"
+    "Если пользователь говорит 'запиши пару на завтра', ты НЕ имеешь права угадывать дату. "
+    "Твой первый шаг — вызвать `time_get_current_time` или `time_calculate_days_from_now`. "
+    "Получив точную дату (например, '2026-11-10'), ты переходишь к выполнению действий с календарем и задачами.\n\n"
+    "Отвечай вежливо, четко и структурировано. Если ты вызываешь инструменты, делай это последовательно."
+)
+MEMORY_RULES = """
+ПРАВИЛА УПРАВЛЕНИЯ ПАМЯТЬЮ:
+1. НИКОГДА не передавай аргумент 'id' при 'action="create"'.
+2. При 'action="create"' поле 'content' ДОЛЖНО содержать строку с информацией. Не передавай null.
+3. При 'action="update"' или 'action="delete"' ТЫ ОБЯЗАН использовать валидный 'id', полученный из 'search_memory'.
+4. Если search_memory ничего не вернул — НЕ ПЫТАЙСЯ обновлять или удалять, только создавай.
+5. Если инструмент возвращает ошибку, остановись и сообщи пользователю, а не пытайся исправить это повторным вызовом инструмента с теми же неверными данными.
+"""
+FULL_PROMPT = PROMPT + "\n\n" + MEMORY_RULES
+TOOLS = [calendar_search_schedule, calendar_get_event_details, calendar_add_event, calendar_delete_event, calendar_update_event_details, calendar_reschedule_event, calendar_get_free_slots,
+         task_create, task_list, task_complete, task_update, task_delete, task_list_subtasks, task_get_details, task_list_by_date_range,
+         time_get_current_time, time_calculate_days_from_now, time_get_days_in_month, time_get_remaining_hours_today]
 SUMMARIZE_AFTER = 4
 
 def chat_model(size: str = "cheap", **kwargs):
@@ -43,18 +78,80 @@ def chat_model(size: str = "cheap", **kwargs):
         f"openai:{name}", api_key=secret, base_url=os.environ["LLM_BASE_URL"], **kwargs
     )
 
-model = chat_model("cheap")
+# Долгосрочная память
+MEMORY_DB_PATH = "agent_memory.db"
 
+EMBEDDING_MODEL = os.getenv(
+    "EMBEDDING_MODEL",
+    "openai/text-embedding-3-small"
+)
+
+EMBEDDING_DIMS = int(
+    os.getenv("EMBEDDING_DIMS", "1536")
+)
+
+embeddings = OpenAIEmbeddings(
+    model=EMBEDDING_MODEL,
+    api_key=os.environ["LLM_API_KEY"],
+    base_url=os.environ["LLM_BASE_URL"],
+    check_embedding_ctx_length=False,
+    request_timeout=60,
+    max_retries=2,
+)
+
+memory_conn = sqlite3.connect(
+    MEMORY_DB_PATH,
+    check_same_thread=False,
+    isolation_level=None
+)
+
+STORE = SqliteStore(
+    memory_conn,
+    index={
+        "dims": EMBEDDING_DIMS,
+        "embed": embeddings,
+        "fields": ["content"],
+    },
+)
+
+STORE.setup()
+
+NAMESPACE = ("agent_memory", "{user_id}")
+
+MEMORY_TOOLS = [
+    create_manage_memory_tool(
+        namespace=NAMESPACE,
+        instructions=(
+            "Save only information the user explicitly asks to remember "
+            "for future conversations. "
+            "Search for an existing memory before creating a new one. "
+            "Update an existing memory instead of creating duplicates. "
+            "When the user asks to forget something, delete the matching memory. "
+            "Do not save temporary tasks or calendar events."
+        ),
+    ),
+    create_search_memory_tool(
+        namespace=NAMESPACE
+    ),
+]
+
+# Добавляем инструменты памяти к существующим инструментам проекта
+TOOLS = TOOLS + MEMORY_TOOLS
+TOOL_NODE = ToolNode(TOOLS)
+
+# Теперь модель знает обо всех инструментах
+model = chat_model("cheap")
+bound_model = model.bind_tools(TOOLS)
 
 def call_model(state: AgentState):
-    prompt = [SystemMessage(content=PROMPT)]
+    prompt = [SystemMessage(content=FULL_PROMPT)]
 
     if state.get("summary"):
         prompt.append(SystemMessage(content=f"Кратко о предыдущем разговоре: {state['summary']}"))
 
     prompt.extend(state["messages"])
 
-    response = model.invoke(prompt)
+    response = bound_model.invoke(prompt)
     return {"messages": [response]}
 
 def summarize_conversation(state: AgentState):
@@ -66,10 +163,14 @@ def summarize_conversation(state: AgentState):
 
     return {"summary": summary_response.content, "messages": delete_messages}
 
-def should_continue(state: AgentState):
+def should_continue(state: AgentState, use_summary=False):
     if state["messages"][-1].tool_calls:
         return "tools"
-    return "summarize" if len(state["messages"]) > SUMMARIZE_AFTER else END
+
+    if use_summary and len(state["messages"]) > SUMMARIZE_AFTER:
+        return "summarize"
+
+    return END
 
 def create_graph(use_summary=False):
     builder = StateGraph(AgentState)
@@ -78,14 +179,20 @@ def create_graph(use_summary=False):
     if use_summary:
         builder.add_node("summarize", summarize_conversation)
         builder.add_edge("summarize", END)
-    else:
-        builder.add_edge("model", END)
+
     builder.add_edge(START, "model")
-    builder.add_conditional_edges("model", should_continue)
     builder.add_edge("tools", "model")
 
+    builder.add_conditional_edges(
+        "model",
+        lambda state: should_continue(state, use_summary)
+    )
+
     conn = sqlite3.connect("tickets.db", check_same_thread=False)
-    return builder.compile(checkpointer=SqliteSaver(conn))
+    return builder.compile(
+        checkpointer=SqliteSaver(conn),
+        store=STORE,
+    )
 #app = create_graph(True)
 
 # def run_chat(user_input: str, thread_id: str, config):
@@ -100,46 +207,94 @@ def create_graph(use_summary=False):
 #     print(f"Количество сообщений в истории для {thread_id}: {len(snapshot.values['messages'])}")
 
 
+# def generate_messages():
+#     QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
+#
+#     messages = []
+#     messages.append("какое завтра число? И какое сейчас время?")
+#     # for i in range(7):
+#     #     messages.append(
+#     #         f"Запомни: мой любимый цвет номер {i} — это оттенок {1000 + i * 3 - 7 * i + 987 - i ** 2}. Это важный факт.")
+#     #
+#     # # for i in range(0):
+#     # #     messages.append(f"Просто общаемся, не обращай внимание, ход диалога номер {30 + i}")
+#     #
+#     # messages.append("Какой у меня был любимый цвет под номером 5?")
+#     # messages.append("А под номером 2?")
+#     return messages
+
 def generate_messages():
-    messages = []
-    for i in range(7):
-        messages.append(
-            f"Запомни: мой любимый цвет номер {i} — это оттенок {1000 + i * 3 - 7 * i + 987 - i ** 2}. Это важный факт.")
 
-    # for i in range(0):
-    #     messages.append(f"Просто общаемся, не обращай внимание, ход диалога номер {30 + i}")
+    messages = [
+        # # =====================================
+        # # ПОЛЬЗОВАТЕЛЬ A — ПЕРВЫЙ ЧАТ
+        # # =====================================
+        #
+        # {
+        #     "user_id": "user_A",
+        #     "thread_id": "user_A_chat_1",
+        #     "text": (
+        #         "Запомни на будущее: "
+        #         "я предпочитаю Python для примеров программирования. "
+        #         "Используй именно этот язык в следующих разговорах."
+        #     ),
+        # },
+        #
+        # # =====================================
+        # # ПОЛЬЗОВАТЕЛЬ A — ВТОРОЙ ЧАТ
+        # # =====================================
+        #
+        # {
+        #     "user_id": "user_A",
+        #     "thread_id": "user_A_chat_2",
+        #     "text": (
+        #         "Какой язык программирования я предпочитаю "
+        #         "для примеров кода?"
+        #     ),
+        # },
 
-    messages.append("Какой у меня был любимый цвет под номером 5?")
-    messages.append("А под номером 2?")
+        # =====================================
+        # ПОЛЬЗОВАТЕЛЬ B — ПЕРВЫЙ ЧАТ
+        # =====================================
+
+        {
+            "user_id": "user_C1",
+            "thread_id": "user_C1_chat_1",
+            "text": (
+                "Запомни на будущее: "
+                "я предпочитаю JavaScript для примеров программирования. "
+                "Используй именно этот язык в следующих разговорах."
+            ),
+        },
+
+        # =====================================
+        # ПОЛЬЗОВАТЕЛЬ B — ВТОРОЙ ЧАТ
+        # =====================================
+
+        {
+            "user_id": "user_C1",
+            "thread_id": "user_C1_chat_2",
+            "text": (
+                "Какой язык программирования я предпочитаю "
+                "для примеров кода?"
+            ),
+        },
+    ]
+
     return messages
 
-
-from langchain_core.callbacks import BaseCallbackHandler
-
-
-class PersistentTokenCounter(BaseCallbackHandler):
-    def __init__(self, label):
-        self.label = label
-        self.total_tokens_in_run = 0
-
-    def on_llm_end(self, response, **kwargs):
-        if response.llm_output and "token_usage" in response.llm_output:
-            tokens = response.llm_output["token_usage"].get("total_tokens", 0)
-            self.total_tokens_in_run += tokens
-            # Можно вывести, чтобы видеть активность
-            print(f"  [LLM {self.label}] +{tokens} токенов")
-
-    def reset(self):
-        self.total_tokens_in_run = 0
-
 if __name__ == "__main__":
-    thread_id = "test-session-001"
+    thread_id = "default-session-001"
+    user_id = "default-user-001"
     config = {
-        "configurable": {"thread_id": thread_id},
-        "recursion_limit": 8
+        "configurable": {
+            "thread_id": thread_id,
+            "user_id": user_id,
+        },
+        "recursion_limit": 12
     }
    # QUESTION = "Что у меня запланировано на 2026-10-08? Расскажи подробно про самую первую пару этого дня."
-    QUESTION = "Мне поставили пару на 2026-10-07 на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
+   # QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
 
     try:
         from langfuse.langchain import CallbackHandler
@@ -157,68 +312,130 @@ if __name__ == "__main__":
     history_full = []
     history_sum = []
 
-
-    counter_full = PersistentTokenCounter("Полный буфер")
-    counter_sum = PersistentTokenCounter("Сводка + последние")
-
     full_app = create_graph(use_summary=False)
     sum_app = create_graph(use_summary=True)
 
     trace_ids_full = []
     trace_ids_sum = []
-    for i, msg_content in enumerate(generate_messages()):
-        # config["configurable"] = {"thread_id": "test-session-full-1"}
-        # res_full = full_app.invoke(
-        #     {"messages": [HumanMessage(content=msg_content)]}, config=config)
-        # trace_ids_full.append(handler.last_trace_id)
-        # last_msg = res_full["messages"][-1]
-        # print(f"Агент full: {getattr(last_msg, 'content', 'No content')}")
+    test_response = bound_model.invoke([
+        SystemMessage(
+            content=(
+                "Это технический тест. "
+                "Обязательно вызови инструмент search_memory. "
+                "Найди все сохранённые предпочтения пользователя."
+            )
+        ),
+        HumanMessage(content="Найди мои сохранённые предпочтения.")
+    ])
 
-        # Запуск Sum
-        config["configurable"] = {"thread_id": "test-session-sum-1"}
+    print("\n========== РЕЗУЛЬТАТ ТЕСТА ==========")
+    print("Ответ:", test_response.content)
+    print("Вызовы инструментов:", test_response.tool_calls)
+
+    for i, msg in enumerate(generate_messages()):
+        user_id = msg["user_id"]
+        thread_id = msg["thread_id"]
+        msg_content = msg["text"]
+
+        print("\n" + "=" * 60)
+        print(f"Пользователь: {user_id}")
+        print(f"Чат: {thread_id}")
+        print(f"Сообщение: {msg_content}")
+        print("=" * 60)
+
+        config["configurable"] = {
+            "thread_id": thread_id,
+            "user_id": user_id,
+        }
+
         res_sum = sum_app.invoke(
-            {"messages": [HumanMessage(content=msg_content)]}, config=config)
-        trace_ids_sum.append(handler.last_trace_id)
+            {
+                "messages": [
+                    HumanMessage(content=msg_content)
+                ]
+            },
+            config=config
+        )
+
+        if handler:
+            trace_ids_sum.append(handler.last_trace_id)
+
         last_msg = res_sum["messages"][-1]
-        print(f"Агент with sum: {getattr(last_msg, 'content', 'No content')}")
 
-        time.sleep(2)  # Бережем API
+        print(
+            f"Ответ агента: "
+            f"{getattr(last_msg, 'content', 'No content')}"
+        )
 
-        #
-        # print(f"\n{'=' * 20} Шаг {i + 1} {'=' * 20}")
-        # print(f"Пользователь: {msg_content}")
-        #
-        # for app, label, counter in [(full_app, "Full", counter_full),
-        #                             (sum_app, "Sum", counter_sum)]:
-        #     counter.reset()
-        #     try:
-        #         result = app.invoke(
-        #             {"messages": [HumanMessage(content=msg_content)]},
-        #             config={**config, "callbacks": [handler, counter]}
-        #         )
-        #
-        #         # Вывод последнего ответа агента
-        #         last_msg = result["messages"][-1]
-        #         print(
-        #             f"[{label}] Агент: {getattr(last_msg, 'content', 'No content')}")
-        #
-        #         if label == "Full":
-        #             history_full.append(counter.total_tokens_in_run)
-        #         else:
-        #             history_sum.append(counter.total_tokens_in_run)
-        #
-        #         # Пауза, чтобы не долбить API
-        #         time.sleep(1.5)
-        #
-        #     except Exception as e:
-        #         print(f"Ошибка на шаге {i + 1} ({label}): {e}")
-        #         # Добавляем 0, чтобы списки не разъехались по длине
-        #         if label == "Full":
-        #             history_full.append(0)
-        #         else:
-        #             history_sum.append(0)
-        #         time.sleep(5)  # Ждем дольше при ошибке
+        time.sleep(2)
 
+    print("\n========== TOOL CALLS DEBUG ==========")
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    for message in res_sum["messages"]:
+        if isinstance(message, AIMessage) and message.tool_calls:
+            for call in message.tool_calls:
+                print("\nВызов:", call["name"])
+                print("Аргументы:", call["args"])
+
+        elif isinstance(message, ToolMessage):
+            print("\nРезультат инструмента:", message.name)
+            print("Содержимое:", message.content)
+            print("Статус:", getattr(message, "status", None))
+
+    # ==========================================
+    # ПРОВЕРКА ДОЛГОСРОЧНОЙ ПАМЯТИ
+    # ==========================================
+
+    def get_user_memories(user_id):
+
+        return STORE.search(
+            ("agent_memory", user_id),
+            limit=100
+        )
+
+
+    memories_A = get_user_memories("user_A")
+    memories_B = get_user_memories("user_B")
+
+    print("\n========== ПРОВЕРКА ПАМЯТИ ==========")
+
+    print("\nПользователь A:")
+    for item in memories_A:
+        print(item.key, item.value)
+    print("\nПользователь B:")
+    for item in memories_B:
+        print(item.key, item.value)
+
+    # Проверяем наличие правильных предпочтений
+    content_A = " ".join(
+        item.value["content"] for item in memories_A
+    ).lower()
+
+    content_B = " ".join(
+        item.value["content"] for item in memories_B
+    ).lower()
+
+    assert "python" in content_A, (
+        "Ошибка: Python не найден в памяти пользователя A"
+    )
+
+    assert "javascript" in content_B, (
+        "Ошибка: JavaScript не найден в памяти пользователя B"
+    )
+
+    # Проверяем, что пользователи не перепутали предпочтения
+    assert "javascript" not in content_A, (
+        "Ошибка: память пользователя A содержит JavaScript"
+    )
+
+    assert "python" not in content_B, (
+        "Ошибка: память пользователя B содержит Python"
+    )
+
+    print("\nИзоляция пользователей: PASS")
+    print("Сохранение предпочтений: PASS")
+    #-------------------------------------------------------------------
 
     def get_tokens_for_traces(client, trace_ids):
         tokens = []
@@ -267,7 +484,7 @@ if __name__ == "__main__":
     #
     # for msg in result["messages"]:
     #     msg.pretty_print()
-
+    memory_conn.close()
     if 'handler' in locals():
         try:
             client.flush()
