@@ -1,0 +1,300 @@
+import asyncio
+import logging
+import os
+import textwrap
+from typing import Any
+
+from langchain_core.messages import AIMessage, HumanMessage
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
+from telegram.error import BadRequest, TelegramError
+from telegram.ext import ContextTypes
+
+logger = logging.getLogger("app.bot.handlers")
+
+MENU = InlineKeyboardMarkup([
+    [InlineKeyboardButton("🆕 Новый чат", callback_data="chat:new")],
+    [InlineKeyboardButton("🧹 Очистить историю", callback_data="chat:clear")],
+    [InlineKeyboardButton("⏹ Завершить чат", callback_data="chat:end")],
+    [InlineKeyboardButton("❔ Команды", callback_data="chat:help")],
+])
+
+TOOL_LABELS = {
+    "calendar_search_schedule": "🔎 Ищу события в календаре",
+    "calendar_get_event_details": "📅 Загружаю подробности события",
+    "calendar_add_event": "🗓 Добавляю событие в календарь",
+    "calendar_delete_event": "🗑 Удаляю событие из календаря",
+    "calendar_update_event_details": "✏️ Обновляю событие",
+    "calendar_reschedule_event": "🔁 Переношу событие",
+    "calendar_get_free_slots": "🕒 Проверяю свободные окна",
+    "task_create": "📝 Создаю задачу",
+    "task_list": "📋 Загружаю список задач",
+    "task_complete": "✅ Отмечаю задачу выполненной",
+    "task_update": "✏️ Обновляю задачу",
+    "task_delete": "🗑 Удаляю задачу",
+    "task_list_subtasks": "📋 Ищу подзадачи",
+    "task_get_details": "🔎 Загружаю задачу",
+    "task_list_by_date_range": "📅 Ищу задачи по дедлайнам",
+    "time_get_current_time": "🕰 Уточняю текущую дату и время",
+    "time_calculate_days_from_now": "🕰 Рассчитываю дату",
+    "time_get_days_in_month": "🗓 Проверяю календарную дату",
+    "time_get_remaining_hours_today": "🕰 Проверяю оставшееся время",
+    "manage_memory": "🧠 Обновляю сохранённую память",
+    "search_memory": "🧠 Ищу в сохранённой памяти",
+}
+
+
+def _services(context: ContextTypes.DEFAULT_TYPE) -> tuple[Any, Any, Any]:
+    bot_data = context.application.bot_data
+    return bot_data["graph"], bot_data["checkpointer"], bot_data["session_service"]
+
+
+def _identity(update: Update) -> tuple[int, int]:
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or chat is None:
+        raise ValueError("Telegram update has no user or chat")
+    return user.id, chat.id
+
+
+def _tool_progress(tool_call: dict[str, Any]) -> str:
+    name = tool_call.get("name", "unknown")
+    label = TOOL_LABELS.get(name, f"🔧 Вызываю инструмент {name}")
+    args = tool_call.get("args") or {}
+    details: list[str] = []
+    if name in {"calendar_search_schedule", "calendar_get_free_slots", "task_list_by_date_range"}:
+        for key in ("query", "date", "start_date", "end_date"):
+            if args.get(key):
+                details.append(str(args[key]))
+    elif name in {"calendar_add_event", "task_create"}:
+        if args.get("title"):
+            details.append(str(args["title"]))
+        if args.get("date") or args.get("deadline"):
+            details.append(str(args.get("date") or args.get("deadline")))
+    elif name == "calendar_reschedule_event":
+        details.extend(str(args[key]) for key in ("new_date", "new_start_time", "new_end_time") if args.get(key))
+    if details:
+        label += ": " + " · ".join(details)
+    return label[:350]
+
+
+async def _edit_status(message: Any, text: str) -> None:
+    try:
+        await message.edit_text(text)
+    except BadRequest as error:
+        if "Message is not modified" not in str(error):
+            raise
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id, chat_id = _identity(update)
+    _, _, sessions = _services(context)
+    thread_id = await asyncio.to_thread(sessions.get_or_create, user_id, chat_id)
+    name = update.effective_user.first_name if update.effective_user else ""
+    await update.effective_message.reply_text(
+        f"Привет, {name}! Я помогу с расписанием, задачами и дедлайнами.\n\n"
+        "Напиши, что нужно сделать. Я покажу, какие инструменты использую, а затем отправлю результат.\n\n"
+        f"Активный чат: {thread_id[:8]}\nИспользуй /help, чтобы увидеть команды.",
+        reply_markup=MENU,
+    )
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text(
+        "Команды бота:\n"
+        "/new — начать отдельный чат, сохранив предыдущий\n"
+        "/clear — удалить историю текущего чата\n"
+        "/end — завершить чат; следующее сообщение начнёт новый\n"
+        "/status — показать состояние чата\n"
+        "/help — показать эту справку\n\n"
+        "Можно отправить обычное текстовое сообщение, чтобы поговорить с агентом.",
+        reply_markup=MENU,
+    )
+
+
+async def new_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id, chat_id = _identity(update)
+    _, _, sessions = _services(context)
+    thread_id, _ = await asyncio.to_thread(sessions.start_new, user_id, chat_id)
+    await update.effective_message.reply_text(
+        f"🆕 Начал новый чат. История предыдущего сохранена.\nID: {thread_id[:8]}",
+        reply_markup=MENU,
+    )
+
+
+async def clear_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id, chat_id = _identity(update)
+    _, checkpointer, sessions = _services(context)
+    previous_thread_id = await asyncio.to_thread(sessions.get_or_create, user_id, chat_id)
+    await asyncio.to_thread(checkpointer.delete_thread, previous_thread_id)
+    thread_id, _ = await asyncio.to_thread(sessions.start_new, user_id, chat_id)
+    await update.effective_message.reply_text(
+        f"🧹 История чата удалена. Начали с чистого листа.\nID: {thread_id[:8]}",
+        reply_markup=MENU,
+    )
+
+
+async def end_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id, chat_id = _identity(update)
+    _, _, sessions = _services(context)
+    await asyncio.to_thread(sessions.end, user_id, chat_id)
+    await update.effective_message.reply_text(
+        "👋 Чат завершён. Когда напишешь снова, я начну новый разговор.",
+        reply_markup=MENU,
+    )
+
+
+async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id, chat_id = _identity(update)
+    _, _, sessions = _services(context)
+    thread_id = await asyncio.to_thread(sessions.get_or_create, user_id, chat_id)
+    await update.effective_message.reply_text(
+        f"🟢 Чат активен · {thread_id[:8]}"
+    )
+
+
+async def callback_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None:
+        return
+    await query.answer()
+    action = (query.data or "").partition(":")[2]
+    if action == "new":
+        user_id, chat_id = _identity(update)
+        _, _, sessions = _services(context)
+        thread_id, _ = await asyncio.to_thread(sessions.start_new, user_id, chat_id)
+        await query.message.reply_text(
+            f"🆕 Начал новый чат. История предыдущего сохранена.\nID: `{thread_id[:8]}`",
+            parse_mode="Markdown", reply_markup=MENU,
+        )
+    elif action == "clear":
+        await clear_chat(update, context)
+    elif action == "help":
+        await help_command(update, context)
+    elif action == "end":
+        user_id, chat_id = _identity(update)
+        _, _, sessions = _services(context)
+        await asyncio.to_thread(sessions.end, user_id, chat_id)
+        await query.message.reply_text(
+            "👋 Чат завершён. Следующее сообщение начнёт новый разговор.",
+            reply_markup=MENU,
+        )
+
+
+async def _typing_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    while True:
+        try:
+            await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        except TelegramError:
+            logger.debug("Unable to send Telegram typing status", exc_info=True)
+        await asyncio.sleep(4)
+
+
+def _message_text(message: AIMessage) -> str:
+    content = message.content
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "\n".join(
+            str(block.get("text", "")) for block in content if isinstance(block, dict)
+        ).strip()
+    return str(content).strip()
+
+
+async def _send_answer(update: Update, status_message: Any, answer: str) -> None:
+    if len(answer) <= 4000:
+        await _edit_status(status_message, f"✅ Готово\n\n{answer}")
+        return
+    await _edit_status(status_message, "✅ Готово. Ответ отправляю частями:")
+    chunks = textwrap.wrap(answer, width=3900, break_long_words=True, break_on_hyphens=False)
+    for chunk in chunks:
+        await update.effective_message.reply_text(chunk)
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    incoming = update.effective_message
+    if incoming is None or not incoming.text:
+        return
+
+    user_id, chat_id = _identity(update)
+    graph, _, sessions = _services(context)
+    thread_id = await asyncio.to_thread(sessions.get_or_create, user_id, chat_id)
+    status_message = await incoming.reply_text("🔎 Разбираю запрос…")
+    typing_task = asyncio.create_task(_typing_loop(context, chat_id))
+    event_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    config: dict[str, Any] = {
+        "configurable": {"thread_id": thread_id, "user_id": str(user_id)},
+        "recursion_limit": 20,
+        "metadata": {"source": "telegram", "telegram_user_id": user_id},
+    }
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+        try:
+            from langfuse.langchain import CallbackHandler
+
+            config["callbacks"] = [CallbackHandler()]
+        except Exception:
+            logger.exception("Could not initialize Langfuse callback for Telegram request")
+
+    def run_graph() -> None:
+        try:
+            for update_chunk in graph.stream(
+                {"messages": [HumanMessage(content=incoming.text)]},
+                config=config,
+                stream_mode="updates",
+            ):
+                loop.call_soon_threadsafe(event_queue.put_nowait, ("update", update_chunk))
+        except Exception as error:
+            loop.call_soon_threadsafe(event_queue.put_nowait, ("error", error))
+        finally:
+            loop.call_soon_threadsafe(event_queue.put_nowait, ("done", None))
+
+    graph_task = asyncio.create_task(asyncio.to_thread(run_graph))
+    answer = ""
+    failure: Exception | None = None
+    try:
+        while True:
+            kind, value = await event_queue.get()
+            if kind == "done":
+                break
+            if kind == "error":
+                failure = value
+                continue
+            for node_result in value.values():
+                if not isinstance(node_result, dict):
+                    continue
+                for message in node_result.get("messages", []):
+                    if not isinstance(message, AIMessage):
+                        continue
+                    if message.tool_calls:
+                        for call in message.tool_calls:
+                            await _edit_status(status_message, _tool_progress(call))
+                    else:
+                        candidate = _message_text(message)
+                        if candidate:
+                            answer = candidate
+        await graph_task
+        if failure is not None:
+            raise failure
+        if not answer:
+            raise RuntimeError("Agent completed without a text response")
+        await _send_answer(update, status_message, answer)
+    except Exception:
+        logger.exception("Agent request failed for Telegram user %s", user_id)
+        try:
+            await _edit_status(
+                status_message,
+                "⚠️ Не получилось обработать запрос. Проверь подключение к модели и базе данных и попробуй ещё раз.",
+            )
+        except TelegramError:
+            logger.exception("Could not send failure status to Telegram user %s", user_id)
+    finally:
+        typing_task.cancel()
+        try:
+            await typing_task
+        except asyncio.CancelledError:
+            pass
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.error("Unhandled Telegram update error", exc_info=context.error)

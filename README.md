@@ -70,9 +70,7 @@
 Поставить зависимости и запустить проверку:
 
 ```bash
-uv venv && uv pip install "langchain>=1.3,<2" "langgraph>=1.2,<2" "langchain-openai>=1.4,<2" \
-  "langchain-google-genai>=4.3,<5" "langfuse>=4.14,<5" "openai>=2.3,<3" "python-dotenv>=1.2,<2" \
-  "langgraph-checkpoint-sqlite>=3.1,<4"
+uv venv && uv pip install -r requirements.txt
 uv run python check_env.py
 ```
 
@@ -80,3 +78,7 @@ uv run python check_env.py
 Все строки должны быть PASS. Последняя проверка — главная: она делает два зависимых вызова инструмента в одном диалоге. Эндпоинт, отвечающий на одно сообщение, но не выдерживающий цепочку, для курса не годится и сломается уже на первом занятии.
 
 Вывод скрипта сохраните: на первом занятии он станет первым артефактом в вашем репозитории.
+
+## Локальный Telegram-бот
+
+Инструкция по подключению BotFather, PostgreSQL и запуску polling находится в [docs/telegram.md](docs/telegram.md).

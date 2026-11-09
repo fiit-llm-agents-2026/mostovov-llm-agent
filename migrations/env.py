@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 
 from src.database.base import Base
 from src.schedule import models  # noqa: F401 - registers model metadata
+from src.bot import models as telegram_models  # noqa: F401 - registers model metadata
 
 config = context.config
 if config.config_file_name is not None:

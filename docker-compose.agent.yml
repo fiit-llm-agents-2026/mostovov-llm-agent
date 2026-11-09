@@ -1,0 +1,86 @@
+services:
+  agent-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AGENT_DB_NAME:-llm_agent}
+      POSTGRES_USER: ${AGENT_DB_USER:-llm_agent}
+      POSTGRES_PASSWORD: ${AGENT_DB_PASSWORD:-local-agent-only}
+    volumes:
+      - agent_postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${AGENT_DB_HOST_PORT:-5434}:5432"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  bot-polling:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: [polling]
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment: &bot-environment
+      DATABASE_URL: postgresql+psycopg://${AGENT_DB_USER:-llm_agent}:${AGENT_DB_PASSWORD:-local-agent-only}@agent-postgres:5432/${AGENT_DB_NAME:-llm_agent}
+      AGENT_MEMORY_DB_PATH: /app/data/agent_memory.db
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    command: ["python", "-m", "src.bot", "--mode", "polling"]
+    depends_on:
+      agent-postgres:
+        condition: service_healthy
+    volumes:
+      - agent_memory_data:/app/data
+
+  bot-webhook:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: [webhook]
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *bot-environment
+      TELEGRAM_WEBHOOK_URL: ${TELEGRAM_WEBHOOK_URL:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      TELEGRAM_WEBHOOK_PATH: ${TELEGRAM_WEBHOOK_PATH:-telegram/webhook}
+      TELEGRAM_WEBHOOK_LISTEN: 0.0.0.0
+      TELEGRAM_WEBHOOK_PORT: "8080"
+    command: ["python", "-m", "src.bot", "--mode", "webhook"]
+    depends_on:
+      agent-postgres:
+        condition: service_healthy
+    volumes:
+      - agent_memory_data:/app/data
+
+  webhook-proxy:
+    image: caddy:2-alpine
+    profiles: [webhook]
+    restart: unless-stopped
+    environment:
+      WEBHOOK_DOMAIN: ${WEBHOOK_DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - bot-webhook
+
+volumes:
+  agent_postgres_data:
+  agent_memory_data:
+  caddy_data:
+  caddy_config:
