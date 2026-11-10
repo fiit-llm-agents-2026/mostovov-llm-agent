@@ -232,21 +232,21 @@ async def delete_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not any(item.get("action") in {"delete_task", "delete_calendar_event"} for item in pending):
             await _edit_status(query.message, "Это подтверждение уже обработано или устарело.")
             return
+        if query.data == "delete:edit":
+            await _edit_status(
+                query.message,
+                "✍️ Напишите в чат комментарий или причину (агент учтет его вместо удаления):"
+            )
+            return
 
         approved = query.data == "delete:approve"
         await _edit_status(query.message, "⏳ Удаляю запись…" if approved else "↩️ Удаление отменено.")
-        if not approved:
-            result = await asyncio.to_thread(
-                graph.invoke,
-                Command(resume={"type": "reject"}),
-                config,
-            )
-        else:
-            result = await asyncio.to_thread(
-                graph.invoke,
-                Command(resume={"type": "approve"}),
-                config,
-            )
+        decision_type = "approve" if approved else "reject"
+        result = await asyncio.to_thread(
+            graph.invoke,
+            Command(resume={"type": decision_type}),
+            config,
+        )
         answer = _message_text(result["messages"][-1])
         await _send_answer(update, query.message, answer or "Готово.")
     except Exception:
@@ -278,7 +278,46 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             config["callbacks"] = [CallbackHandler()]
         except Exception:
             logger.exception("Could not initialize Langfuse callback for Telegram request")
+        # --- ПРОВЕРКА, ЖДЕТ ЛИ ГРАФ КОММЕНТАРИЙ ---
+        try:
+            snapshot = await asyncio.to_thread(graph.get_state, config)
+            pending_interrupts = [item.value for item in
+                                  snapshot.interrupts] if snapshot and snapshot.interrupts else []
 
+            # Проверяем, есть ли активный инвайт на удаление
+            active_delete_interrupt = next(
+                (item for item in pending_interrupts if
+                 item.get("action") in {"delete_task", "delete_calendar_event"}),
+                None
+            )
+
+            if active_delete_interrupt:
+                # Пользователь прислал текст в ответ на запрос удаления (это и есть комментарий!)
+                comment_text = incoming.text.strip()
+                status_message = await incoming.reply_text(
+                    f"✍️ Передаю комментарий агенту: «{comment_text}»")
+
+                typing_task = asyncio.create_task(_typing_loop(context, chat_id))
+                try:
+                    result = await asyncio.to_thread(
+                        graph.invoke,
+                        Command(
+                            resume={"type": "edit", "comment": comment_text}),
+                        config,
+                    )
+                    answer = _message_text(result["messages"][-1])
+                    await _send_answer(update, status_message,
+                                       answer or "Готово.")
+                finally:
+                    typing_task.cancel()
+                    try:
+                        await typing_task
+                    except asyncio.CancelledError:
+                        pass
+                return  # Выходим, так как обработали инвайт комментарием
+        except Exception:
+            logger.exception("Error checking pending interrupts for user %s", user_id)
+        # --------------------------------------------------------
     def run_graph() -> None:
         try:
             for update_chunk in graph.stream(
@@ -310,10 +349,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 if action in {"delete_task", "delete_calendar_event"}:
                     awaiting_delete_confirmation = True
                     title = "задачу" if action == "delete_task" else "событие календаря"
-                    keyboard = InlineKeyboardMarkup([[
-                        InlineKeyboardButton("✅ Удалить", callback_data="delete:approve"),
-                        InlineKeyboardButton("↩️ Отмена", callback_data="delete:reject"),
-                    ]])
+                    keyboard = InlineKeyboardMarkup([
+                        [
+                            InlineKeyboardButton("✅ Удалить",
+                                                 callback_data="delete:approve"),
+                            InlineKeyboardButton("↩️ Отмена",
+                                                 callback_data="delete:reject"),
+                        ],
+                        [
+                            InlineKeyboardButton(
+                                "✏️ Изменить (написать комментарий)",
+                                callback_data="delete:edit")
+                        ]
+                    ])
                     await status_message.edit_text(
                         f"Подтвердите удаление ({title}):\n{pause.get('details', '')}",
                         reply_markup=keyboard,
