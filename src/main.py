@@ -9,6 +9,7 @@ from langfuse import get_client
 from langgraph.types import Command
 
 from src.database.migrations import upgrade_database
+from src.observability.costs import calculate_messages_cost_rub, load_token_rates
 
 load_dotenv()
 
@@ -68,6 +69,8 @@ def generate_messages():
 
 def run_streaming_turn(app, user_text: str, config: dict):
     value = {"messages": [HumanMessage(content=user_text)]}
+    turn_ai_messages = []
+    seen_message_ids = set()
     while True:
         paused_for_confirmation = False
         for mode, event in app.stream(
@@ -104,6 +107,9 @@ def run_streaming_turn(app, user_text: str, config: dict):
             else:
                 for delta in event.values():
                     for message in (delta or {}).get("messages", []):
+                        if isinstance(message, AIMessage) and message.id not in seen_message_ids:
+                            seen_message_ids.add(message.id)
+                            turn_ai_messages.append(message)
                         if isinstance(message, AIMessage) and message.tool_calls:
                             for call in message.tool_calls:
                                 args = json.dumps(call.get("args", {}), ensure_ascii=False)
@@ -113,7 +119,7 @@ def run_streaming_turn(app, user_text: str, config: dict):
         if not paused_for_confirmation:
             break
     print()
-    return app.get_state(config).values
+    return app.get_state(config).values, turn_ai_messages
 
 if __name__ == "__main__":
     print("--start update db--")
@@ -142,6 +148,7 @@ if __name__ == "__main__":
         print(f"Не удалось подключить Langfuse: {e}")
 
     client = get_client()
+    token_rates = load_token_rates()
     lesson_run_id = uuid4().hex[:10]
     print(f"Langfuse experiment: session-07-main-{lesson_run_id}")
     # run_chat("Меня зовут Дима, я учусь в университете.", "thread-1", config)
@@ -177,11 +184,23 @@ if __name__ == "__main__":
             "langfuse_tags": ["session-07", "main", lesson_run_id, "summary"],
         }
 
-        res_sum = run_streaming_turn(sum_app, msg_content, config)
+        res_sum, turn_ai_messages = run_streaming_turn(sum_app, msg_content, config)
+        cost_rub = calculate_messages_cost_rub(turn_ai_messages, token_rates)
+        cost_label = f"{cost_rub:.8f} RUB" if cost_rub is not None else "неизвестен"
+        print(f"Расход DeepSeek по тарифам .env: {cost_label}")
 
         if handler is not None:
             trace_ids_sum.append(handler.last_trace_id)
             if handler.last_trace_id:
+                if cost_rub is not None:
+                    client.create_score(
+                        name="provider_cost_rub",
+                        value=cost_rub,
+                        trace_id=handler.last_trace_id,
+                        data_type="NUMERIC",
+                        comment="DeepSeek estimate from configured RUB per-million-token rates",
+                        metadata={"currency": "RUB", "provider": "DeepSeek"},
+                    )
                 print(f"Langfuse trace: {client.get_trace_url(trace_id=handler.last_trace_id)}")
 
         last_msg = res_sum["messages"][-1]

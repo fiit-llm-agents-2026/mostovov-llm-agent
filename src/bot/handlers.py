@@ -11,6 +11,8 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
+from src.observability.costs import calculate_messages_cost_rub, load_token_rates
+
 logger = logging.getLogger("app.bot.handlers")
 
 MENU = InlineKeyboardMarkup([
@@ -59,6 +61,33 @@ def _add_langfuse_callback(config: dict[str, Any]) -> None:
         config["callbacks"] = [CallbackHandler()]
     except Exception:
         logger.exception("Could not initialize Langfuse callback for Telegram request")
+
+
+def _record_provider_cost_score(config: dict[str, Any], messages: list[Any]) -> float | None:
+    cost_rub = calculate_messages_cost_rub(messages, load_token_rates())
+    if cost_rub is None:
+        return None
+    handlers = config.get("callbacks", [])
+    trace_id = next(
+        (getattr(handler, "last_trace_id", None) for handler in handlers if getattr(handler, "last_trace_id", None)),
+        None,
+    )
+    if trace_id is None:
+        return cost_rub
+
+    from langfuse import get_client
+
+    client = get_client()
+    client.create_score(
+        name="provider_cost_rub",
+        value=cost_rub,
+        trace_id=trace_id,
+        data_type="NUMERIC",
+        comment="DeepSeek estimate from configured RUB per-million-token rates",
+        metadata={"currency": "RUB", "provider": "DeepSeek"},
+    )
+    client.flush()
+    return cost_rub
 
 
 def _identity(update: Update) -> tuple[int, int]:
@@ -258,6 +287,7 @@ async def delete_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
             return
 
+        previous_message_count = len(snapshot.values.get("messages", []))
         approved = query.data == "delete:approve"
         await _edit_status(query.message, "⏳ Удаляю запись…" if approved else "↩️ Удаление отменено.")
         decision_type = "approve" if approved else "reject"
@@ -265,6 +295,11 @@ async def delete_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             graph.invoke,
             Command(resume={"type": decision_type}),
             config,
+        )
+        await asyncio.to_thread(
+            _record_provider_cost_score,
+            config,
+            result["messages"][previous_message_count:],
         )
         answer = _message_text(result["messages"][-1])
         await _send_answer(update, query.message, answer or "Готово.")
@@ -284,6 +319,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     status_message = await incoming.reply_text("🔎 Разбираю запрос…")
     typing_task = asyncio.create_task(_typing_loop(context, chat_id))
     event_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    model_messages: list[Any] = []
     loop = asyncio.get_running_loop()
     config: dict[str, Any] = {
         "configurable": {"thread_id": thread_id, "user_id": str(user_id)},
@@ -317,12 +353,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             status_message = await incoming.reply_text(
                 f"✍️ Передаю комментарий агенту: «{comment_text}»")
 
+            previous_message_count = len(snapshot.values.get("messages", []))
             typing_task = asyncio.create_task(_typing_loop(context, chat_id))
             try:
                 result = await asyncio.to_thread(
                     graph.invoke,
                     Command(resume={"type": "edit", "comment": comment_text}),
                     config,
+                )
+                await asyncio.to_thread(
+                    _record_provider_cost_score,
+                    config,
+                    result["messages"][previous_message_count:],
                 )
                 answer = _message_text(result["messages"][-1])
                 await _send_answer(update, status_message, answer or "Готово.")
@@ -391,6 +433,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 for message in node_result.get("messages", []):
                     if not isinstance(message, AIMessage):
                         continue
+                    model_messages.append(message)
                     if message.tool_calls:
                         for call in message.tool_calls:
                             await _edit_status(status_message, _tool_progress(call))
@@ -401,6 +444,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await graph_task
         if failure is not None:
             raise failure
+        cost_rub = await asyncio.to_thread(
+            _record_provider_cost_score,
+            config,
+            model_messages,
+        )
+        if cost_rub is not None:
+            logger.info("Estimated DeepSeek cost for Telegram trace: %.8f RUB", cost_rub)
         if awaiting_delete_confirmation:
             return
         if not answer:
