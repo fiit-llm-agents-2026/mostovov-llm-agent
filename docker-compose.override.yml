@@ -5,13 +5,13 @@ services:
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
 
   clickhouse:
-    image: docker.io/clickhouse/clickhouse-server:25.8
+    image: docker.io/clickhouse/clickhouse-server:25.12
 
   langfuse-worker:
-    image: docker.io/langfuse/langfuse-worker:3.224.0
+    image: docker.langfuse.com/langfuse/langfuse-worker:4
 
   langfuse-web:
-    image: docker.io/langfuse/langfuse:3.224.0
+    image: docker.langfuse.com/langfuse/langfuse:4
     environment:
       LANGFUSE_INIT_ORG_ID: agents-course
       LANGFUSE_INIT_ORG_NAME: LLM Agents Course

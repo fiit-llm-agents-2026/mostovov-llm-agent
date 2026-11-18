@@ -100,7 +100,7 @@ def run_streaming_turn(app, user_text: str, config: dict):
 
 if __name__ == "__main__":
     print("--start update db--")
-    #upgrade_database()
+    upgrade_database()
     print("--update end--")
     thread_id = "default-session-001"
     user_id = "default-user-001"
