@@ -19,6 +19,53 @@ services:
       retries: 12
       start_period: 5s
 
+  agent-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: [remote]
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
+      DATABASE_URL: postgresql+psycopg://${AGENT_DB_USER:-llm_agent}:${AGENT_DB_PASSWORD:-local-agent-only}@agent-postgres:5432/${AGENT_DB_NAME:-llm_agent}
+      AGENT_MEMORY_DB_PATH: /app/data/agent_memory.db
+      LANGFUSE_HOST: ${LANGFUSE_DOCKER_URL:-http://host.docker.internal:3000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    ports:
+      - "127.0.0.1:${AGENT_API_HOST_PORT:-8108}:8000"
+    depends_on:
+      agent-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - agent_memory_data:/app/data
+
+  bot-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: [remote]
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${AGENT_DB_USER:-llm_agent}:${AGENT_DB_PASSWORD:-local-agent-only}@agent-postgres:5432/${AGENT_DB_NAME:-llm_agent}
+      AGENT_API_URL: http://agent-api:8000
+    command: ["python", "-m", "src.bot.remote_main"]
+    depends_on:
+      agent-api:
+        condition: service_healthy
+
   bot-polling:
     build:
       context: .

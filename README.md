@@ -16,12 +16,10 @@
 ## 3. Как собираетесь это сделать
 
 
-Стек: Python 3.12, aiogram (Telegram-бот), LangGraph (агентский цикл), SQLite (хранение календаря, задач и банка прецедентов), Langfuse (трейсинг), LLM API  
+Стек: Python 3.12, python-telegram-bot, LangGraph, PostgreSQL (расписание и история), SQLite (долгосрочная память), опциональный Langfuse и LLM API.  
 Данные: Синтетический начальный календарь пользователя на неделю и набор фоновых задач.
 Как запустить и посмотреть:
-Клонировать репозиторий и запустить через docker-compose up (поднимает бота и Langfuse).
-Запустить Telegram-бота по токену и начать диалог.
-Открыть веб-интерфейс Langfuse для проверки трейсов выполнения агентских шагов.
+Для разработчика доступны прямой запуск `src/main.py` и раздельные сервисы Agent API и Telegram-клиент. Инструкция ниже.
 
 
 ## 4. Контекст и память
@@ -82,3 +80,33 @@ uv run python check_env.py
 ## Локальный Telegram-бот
 
 Инструкция по подключению BotFather, PostgreSQL и запуску polling находится в [docs/telegram.md](docs/telegram.md).
+
+## Запуск агента и Telegram отдельно
+
+Скопируйте `.env.example` в `.env` (`cp .env.example .env`) и укажите `LLM_API_KEY`, `LLM_BASE_URL`, модель и `TELEGRAM_BOT_TOKEN`.
+Для защищённого API задайте `API_TOKEN` случайной строкой не короче 24 символов, например результатом `python -c "import secrets; print(secrets.token_hex(24))"`.
+
+Установите зависимости и поднимите API, Telegram-клиент и Postgres:
+
+```bash
+uv sync --frozen
+docker compose -f docker-compose.agent.yml --profile remote up --build -d --wait
+```
+
+`agent-api` запускает граф агента и хранит чекпоинты в Postgres. `bot-api` получает сообщения Telegram и обращается к `agent-api` по внутренней сети Compose. SQLite-файл долгосрочной памяти хранится в отдельном Docker volume. Langfuse подключается в API, если заданы `LANGFUSE_PUBLIC_KEY` и `LANGFUSE_SECRET_KEY`; для Langfuse на хосте адрес задаётся в `LANGFUSE_DOCKER_URL`.
+
+Остановить сервисы, сохранив данные:
+
+```bash
+docker compose -f docker-compose.agent.yml --profile remote down
+```
+
+Перезапустить только API для проверки сохранения:
+
+```bash
+docker compose -f docker-compose.agent.yml --profile remote restart agent-api
+docker compose -f docker-compose.agent.yml --profile remote ps
+```
+
+Локальный запуск из по-прежнему выполняется через `src/main.py`. Перед ним запустите базу командой `docker compose -f docker-compose.agent.yml up -d agent-postgres`; для Langfuse используйте `docker compose up -d` и `LANGFUSE_HOST=http://localhost:3000` в `.env`.
+

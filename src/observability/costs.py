@@ -75,7 +75,7 @@ def calculate_messages_cost_rub(messages: Iterable[Any], rates: TokenRates) -> f
     costs: list[float] = []
     found_generation = False
     for message in messages:
-        if getattr(message, "type", None) != "ai":
+        if getattr(message, "type", None) not in {"ai", "AIMessageChunk"}:
             continue
         found_generation = True
         usage = getattr(message, "usage_metadata", None)
