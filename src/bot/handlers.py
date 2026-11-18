@@ -50,6 +50,17 @@ def _services(context: ContextTypes.DEFAULT_TYPE) -> tuple[Any, Any, Any]:
     return bot_data["graph"], bot_data["checkpointer"], bot_data["session_service"]
 
 
+def _add_langfuse_callback(config: dict[str, Any]) -> None:
+    if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+        return
+    try:
+        from langfuse.langchain import CallbackHandler
+
+        config["callbacks"] = [CallbackHandler()]
+    except Exception:
+        logger.exception("Could not initialize Langfuse callback for Telegram request")
+
+
 def _identity(update: Update) -> tuple[int, int]:
     user = update.effective_user
     chat = update.effective_chat
@@ -223,9 +234,17 @@ async def delete_decision(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     thread_id = await asyncio.to_thread(sessions.get_or_create, user_id, chat_id)
     config = {
         "configurable": {"thread_id": thread_id, "user_id": str(user_id)},
+        "run_name": "telegram/chat",
         "recursion_limit": 20,
-        "metadata": {"source": "telegram", "telegram_user_id": user_id},
+        "metadata": {
+            "source": "telegram",
+            "telegram_user_id": user_id,
+            "langfuse_session_id": thread_id,
+            "langfuse_user_id": str(user_id),
+            "langfuse_tags": ["session-07", "telegram"],
+        },
     }
+    _add_langfuse_callback(config)
     try:
         snapshot = await asyncio.to_thread(graph.get_state, config)
         pending = [item.value for item in snapshot.interrupts]
@@ -268,56 +287,55 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     loop = asyncio.get_running_loop()
     config: dict[str, Any] = {
         "configurable": {"thread_id": thread_id, "user_id": str(user_id)},
+        "run_name": "telegram/chat",
         "recursion_limit": 20,
-        "metadata": {"source": "telegram", "telegram_user_id": user_id},
+        "metadata": {
+            "source": "telegram",
+            "telegram_user_id": user_id,
+            "langfuse_session_id": thread_id,
+            "langfuse_user_id": str(user_id),
+            "langfuse_tags": ["session-07", "telegram"],
+        },
     }
-    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
-        try:
-            from langfuse.langchain import CallbackHandler
+    _add_langfuse_callback(config)
+    # --- ПРОВЕРКА, ЖДЕТ ЛИ ГРАФ КОММЕНТАРИЙ ---
+    try:
+        snapshot = await asyncio.to_thread(graph.get_state, config)
+        pending_interrupts = [item.value for item in
+                              snapshot.interrupts] if snapshot and snapshot.interrupts else []
 
-            config["callbacks"] = [CallbackHandler()]
-        except Exception:
-            logger.exception("Could not initialize Langfuse callback for Telegram request")
-        # --- ПРОВЕРКА, ЖДЕТ ЛИ ГРАФ КОММЕНТАРИЙ ---
-        try:
-            snapshot = await asyncio.to_thread(graph.get_state, config)
-            pending_interrupts = [item.value for item in
-                                  snapshot.interrupts] if snapshot and snapshot.interrupts else []
+        # Проверяем, есть ли активный инвайт на удаление
+        active_delete_interrupt = next(
+            (item for item in pending_interrupts if
+             item.get("action") in {"delete_task", "delete_calendar_event"}),
+            None
+        )
 
-            # Проверяем, есть ли активный инвайт на удаление
-            active_delete_interrupt = next(
-                (item for item in pending_interrupts if
-                 item.get("action") in {"delete_task", "delete_calendar_event"}),
-                None
-            )
+        if active_delete_interrupt:
+            # Пользователь прислал текст в ответ на запрос удаления (это и есть комментарий!)
+            comment_text = incoming.text.strip()
+            status_message = await incoming.reply_text(
+                f"✍️ Передаю комментарий агенту: «{comment_text}»")
 
-            if active_delete_interrupt:
-                # Пользователь прислал текст в ответ на запрос удаления (это и есть комментарий!)
-                comment_text = incoming.text.strip()
-                status_message = await incoming.reply_text(
-                    f"✍️ Передаю комментарий агенту: «{comment_text}»")
-
-                typing_task = asyncio.create_task(_typing_loop(context, chat_id))
+            typing_task = asyncio.create_task(_typing_loop(context, chat_id))
+            try:
+                result = await asyncio.to_thread(
+                    graph.invoke,
+                    Command(resume={"type": "edit", "comment": comment_text}),
+                    config,
+                )
+                answer = _message_text(result["messages"][-1])
+                await _send_answer(update, status_message, answer or "Готово.")
+            finally:
+                typing_task.cancel()
                 try:
-                    result = await asyncio.to_thread(
-                        graph.invoke,
-                        Command(
-                            resume={"type": "edit", "comment": comment_text}),
-                        config,
-                    )
-                    answer = _message_text(result["messages"][-1])
-                    await _send_answer(update, status_message,
-                                       answer or "Готово.")
-                finally:
-                    typing_task.cancel()
-                    try:
-                        await typing_task
-                    except asyncio.CancelledError:
-                        pass
-                return  # Выходим, так как обработали инвайт комментарием
-        except Exception:
-            logger.exception("Error checking pending interrupts for user %s", user_id)
-        # --------------------------------------------------------
+                    await typing_task
+                except asyncio.CancelledError:
+                    pass
+            return  # Выходим, так как обработали инвайт комментарием
+    except Exception:
+        logger.exception("Error checking pending interrupts for user %s", user_id)
+    # --------------------------------------------------------
     def run_graph() -> None:
         try:
             for update_chunk in graph.stream(

@@ -67,6 +67,12 @@ configured by `docker-compose.override.yml` and the `LANGFUSE_*` values in
 `.env`. Keep this stack running while launching `src/main.py` from Rider. The
 agent sends traces to `LANGFUSE_HOST=http://localhost:3000`.
 
+`src/main.py` prints a direct URL for each trace and a unique
+`session-07-main-<id>` experiment tag. Use the URL to open the latest run
+directly, or filter Tracing by the `session-07` tag. Telegram traces carry the
+`telegram` tag and share a Langfuse session for each active chat; `/new`,
+`/clear`, and `/end` create a new session on the next conversation.
+
 To run the Telegram bot instead, follow [`telegram.md`](telegram.md). It uses
 the same agent database and can run alongside Langfuse.
 

@@ -29,12 +29,12 @@ def generate_messages():
     """Return a small create, inspect, and confirmed-delete demo conversation."""
     demo_id = uuid4().hex[:8]
     thread_id = f"delete-confirmation-demo-{demo_id}"
-    title = f"Демо удаления HITL {demo_id}"
+    title = f"Демо удаления HITL {demo_id} старое"
     return [
         {
             "user_id": "local-demo-user2",
             "thread_id": thread_id,
-            "text": f"Создай задачу с названием '{title}', описанием 'Проверка подтверждения удаления' и без дедлайна.",
+            "text": f"Создай задачу на завтра в 12:00 с названием '{title}', описанием 'Проверка подтверждения удаления'.",
         },
         {
             "user_id": "local-demo-user2",
@@ -42,11 +42,28 @@ def generate_messages():
             "text": f"Найди задачу '{title}' и покажи её подробности.",
         },
         {
-            "user_id": "local-demo-user",
+            "user_id": "local-demo-user2",
             "thread_id": thread_id,
-            "text": f"Удали задачу '{title}'. Перед удалением обязательно запроси подтверждение.",
+            "text": f"Удали задачу '{title}'",
         },
     ]
+    # return [
+    #     {
+    #         "user_id": "local-demo-user2",
+    #         "thread_id": thread_id,
+    #         "text": f"Создай задачу с названием '{title}', описанием 'Проверка подтверждения удаления' и без дедлайна.",
+    #     },
+    #     {
+    #         "user_id": "local-demo-user2",
+    #         "thread_id": thread_id,
+    #         "text": f"Найди задачу '{title}' и покажи её подробности.",
+    #     },
+    #     {
+    #         "user_id": "local-demo-user2",
+    #         "thread_id": thread_id,
+    #         "text": f"Удали задачу '{title}'. Перед удалением обязательно запроси подтверждение.",
+    #     },
+    # ]
 
 
 def run_streaming_turn(app, user_text: str, config: dict):
@@ -125,6 +142,8 @@ if __name__ == "__main__":
         print(f"Не удалось подключить Langfuse: {e}")
 
     client = get_client()
+    lesson_run_id = uuid4().hex[:10]
+    print(f"Langfuse experiment: session-07-main-{lesson_run_id}")
     # run_chat("Меня зовут Дима, я учусь в университете.", "thread-1", config)
     # run_chat("Привет! Как меня зовут?", "thread-2", config)
     # run_chat("Скажи что у меня будет в 2026-10-08?", "thread-1", config)
@@ -151,11 +170,19 @@ if __name__ == "__main__":
             "thread_id": thread_id,
             "user_id": user_id,
         }
+        config["run_name"] = "main/delete-confirmation-demo"
+        config["metadata"] = {
+            "langfuse_session_id": thread_id,
+            "langfuse_user_id": user_id,
+            "langfuse_tags": ["session-07", "main", lesson_run_id, "summary"],
+        }
 
         res_sum = run_streaming_turn(sum_app, msg_content, config)
 
         if handler is not None:
             trace_ids_sum.append(handler.last_trace_id)
+            if handler.last_trace_id:
+                print(f"Langfuse trace: {client.get_trace_url(trace_id=handler.last_trace_id)}")
 
         last_msg = res_sum["messages"][-1]
         if not getattr(last_msg, "content", None):
