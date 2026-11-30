@@ -138,6 +138,10 @@ async def _stream(thread_id: str, body: ChatRequest, resume: bool = False,
                   interrupt_id: str | None = None, decision: dict[str, Any] | None = None):
     config = _config(thread_id, body.user_id)
     key = config["configurable"]["thread_id"]
+    logger.info(
+        "Agent API request received action=%s user=%s thread=%s chars=%d",
+        "resume" if resume else "chat", body.user_id, thread_id, len(body.text),
+    )
     if key in app.state.busy:
         raise HTTPException(status_code=409, detail="This conversation is busy; retry shortly.")
     app.state.busy.add(key)
@@ -172,6 +176,18 @@ async def _stream(thread_id: str, body: ChatRequest, resume: bool = False,
                     model_messages[message_id] = message
                 if getattr(message, "type", None) in {"ai", "AIMessageChunk"} and message.text:
                     yield _event("text", text=message.text)
+                if getattr(message, "type", None) == "tool":
+                    logger.info(
+                        "Agent tool completed user=%s thread=%s tool=%s status=%s",
+                        body.user_id, thread_id, getattr(message, "name", "unknown"),
+                        getattr(message, "status", "success"),
+                    )
+                    yield _event(
+                        "tool_result",
+                        name=getattr(message, "name", "unknown"),
+                        status=getattr(message, "status", "success"),
+                        result=str(getattr(message, "content", ""))[:4000],
+                    )
             snapshot = await app.state.graph.aget_state(config)
             for pause in _interrupts(snapshot):
                 yield _event("interrupt", id=pause.id, value=pause.value)
@@ -196,6 +212,17 @@ async def _stream(thread_id: str, body: ChatRequest, resume: bool = False,
                     trace_url = client.get_trace_url(trace_id=trace_id)
                     logger.info("Langfuse trace: %s", trace_url)
                     yield _event("trace", url=trace_url)
+            total_tokens = sum(
+                int((getattr(message, "usage_metadata", None) or {}).get("total_tokens", 0) or 0)
+                for message in model_messages.values()
+            )
+            logger.info(
+                "Agent API request completed user=%s thread=%s total_tokens=%d tool_calls=%d waiting=%s",
+                body.user_id, thread_id, total_tokens,
+                sum(1 for item in model_messages.values() if getattr(item, "tool_calls", None)),
+                bool(_interrupts(snapshot)),
+            )
+            yield _event("usage", total_tokens=total_tokens)
             yield _event("done", waiting=bool(_interrupts(snapshot)))
         except asyncio.CancelledError:
             raise

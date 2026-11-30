@@ -1,5 +1,6 @@
 import matplotlib.pyplot as plt
 import json
+import os
 import time
 from uuid import uuid4
 
@@ -13,7 +14,7 @@ from src.observability.costs import calculate_messages_cost_rub, load_token_rate
 
 load_dotenv()
 
-from src.agent.runtime import close_runtime, create_graph
+import httpx
 
 # def run_chat(user_input: str, thread_id: str, config):
 #     print(f"\n--- Разговор: {thread_id} ---")
@@ -121,9 +122,74 @@ def run_streaming_turn(app, user_text: str, config: dict):
     print()
     return app.get_state(config).values, turn_ai_messages
 
+
+def run_memento_turn(user_text: str, user_id: str, thread_id: str):
+    """Run one terminal turn through the optional Docker planner service."""
+    base_url = os.getenv("MEMENTO_API_URL", "http://localhost:8109").rstrip("/")
+    token = os.getenv("API_TOKEN", "")
+    if len(token) < 24:
+        raise RuntimeError("Set API_TOKEN to connect main.py to the planner service")
+    request = {"user_id": user_id, "text": user_text}
+    path = f"{base_url}/chat/{thread_id}"
+    result_text = ""
+    trace_urls: list[str] = []
+    planner_tokens = executor_tokens = 0
+    print(f"[Memento] Отправляю запрос в Planner API: {base_url}")
+    while True:
+        with httpx.Client(timeout=3600, trust_env=False) as client:
+            with client.stream(
+                "POST", path, json=request,
+                headers={"Authorization": f"Bearer {token}"},
+            ) as response:
+                response.raise_for_status()
+                print(f"[Memento] Planner API ответил HTTP {response.status_code}")
+                events = [json.loads(line[6:]) for line in response.iter_lines() if line.startswith("data: ")]
+        interrupt = None
+        for event in events:
+            if event["type"] == "text":
+                result_text += event.get("text", "")
+            elif event["type"] == "interrupt":
+                interrupt = event
+            elif event["type"] == "planner_usage":
+                planner_tokens = max(planner_tokens, int(event.get("total_tokens", 0) or 0))
+                executor_tokens = max(executor_tokens, int(event.get("executor_tokens", 0) or 0))
+                print(
+                    f"[Memento] Токены: планировщик={planner_tokens}, "
+                    f"исполнитель={executor_tokens}"
+                )
+            elif event["type"] == "trace":
+                if event.get("url"):
+                    trace_urls.append(event["url"])
+            elif event["type"] == "error":
+                raise RuntimeError(event.get("message", "Planner request failed"))
+        if interrupt is None:
+            break
+        print("\n\nТребуется подтверждение действия:")
+        print(json.dumps(interrupt.get("value", {}), ensure_ascii=False, indent=2))
+        answer = input("Подтвердить? [y/N] или [e] для изменения: ").strip().lower()
+        if answer in {"e", "е", "edit"}:
+            decision = {"type": "edit", "comment": input("Комментарий: ").strip()}
+        elif answer in {"y", "yes", "д", "да"}:
+            decision = {"type": "approve"}
+        else:
+            decision = {"type": "reject"}
+        path = f"{base_url}/resume/{thread_id}"
+        request = {
+            "user_id": user_id,
+            "interrupt_id": interrupt["id"],
+            "decision": decision,
+        }
+    print(result_text)
+    print(f"Планировщик: {planner_tokens} токенов; исполнитель: {executor_tokens} токенов")
+    for trace_url in trace_urls:
+        print(f"Langfuse trace: {trace_url}")
+    response = AIMessage(content=result_text)
+    return {"messages": [response]}, [response]
+
 if __name__ == "__main__":
+    memento_enabled = os.getenv("MEMENTO_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
     print("--start update db--")
-    upgrade_database()
+    #upgrade_database()
     print("--update end--")
     thread_id = "default-session-001"
     user_id = "default-user-001"
@@ -138,14 +204,15 @@ if __name__ == "__main__":
    # QUESTION = "Мне поставили пару на завтра на 12:50 полтора часа - запиши её в календарь, также на эту пару задали домашнее задание - настроить среду компьютера. Запиши это в мои задачи, дедлайн поставь время начала пары."
 
     handler = None
-    try:
-        from langfuse.langchain import CallbackHandler
+    if not memento_enabled:
+        try:
+            from langfuse.langchain import CallbackHandler
 
-        handler = CallbackHandler()
-        config["callbacks"] = [handler]
-        print("Langfuse активирован\n")
-    except Exception as e:
-        print(f"Не удалось подключить Langfuse: {e}")
+            handler = CallbackHandler()
+            config["callbacks"] = [handler]
+            print("Langfuse активирован\n")
+        except Exception as e:
+            print(f"Не удалось подключить Langfuse: {e}")
 
     client = get_client()
     token_rates = load_token_rates()
@@ -157,8 +224,12 @@ if __name__ == "__main__":
     history_full = []
     history_sum = []
 
-    full_app = create_graph(use_summary=False)
-    sum_app = create_graph(use_summary=True)
+    if memento_enabled:
+        full_app = sum_app = None
+    else:
+        from src.agent.runtime import close_runtime, create_graph
+        full_app = create_graph(use_summary=False)
+        sum_app = create_graph(use_summary=True)
 
     trace_ids_full = []
     trace_ids_sum = []
@@ -184,10 +255,14 @@ if __name__ == "__main__":
             "langfuse_tags": ["session-07", "main", lesson_run_id, "summary"],
         }
 
-        res_sum, turn_ai_messages = run_streaming_turn(sum_app, msg_content, config)
-        cost_rub = calculate_messages_cost_rub(turn_ai_messages, token_rates)
-        cost_label = f"{cost_rub:.8f} RUB" if cost_rub is not None else "неизвестен"
-        print(f"Расход DeepSeek по тарифам .env: {cost_label}")
+        if memento_enabled:
+            res_sum, turn_ai_messages = run_memento_turn(msg_content, user_id, thread_id)
+        else:
+            res_sum, turn_ai_messages = run_streaming_turn(sum_app, msg_content, config)
+        if not memento_enabled:
+            cost_rub = calculate_messages_cost_rub(turn_ai_messages, token_rates)
+            cost_label = f"{cost_rub:.8f} RUB" if cost_rub is not None else "неизвестен"
+            print(f"Расход DeepSeek по тарифам .env: {cost_label}")
 
         if handler is not None:
             trace_ids_sum.append(handler.last_trace_id)
@@ -248,13 +323,14 @@ if __name__ == "__main__":
     history_full = get_tokens_for_traces(client, trace_ids_full)
     history_sum = get_tokens_for_traces(client, trace_ids_sum)
 
-    plt.figure(figsize=(10, 5))
-    plt.plot(history_full, label="Full Buffer (Langfuse Data)", marker='o')
-    plt.plot(history_sum, label="Summary (Langfuse Data)", marker='x')
-    plt.xlabel("Шаг диалога")
-    plt.ylabel("Токены (Total)")
-    plt.legend()
-    plt.show()
+    if not memento_enabled:
+        plt.figure(figsize=(10, 5))
+        plt.plot(history_full, label="Full Buffer (Langfuse Data)", marker='o')
+        plt.plot(history_sum, label="Summary (Langfuse Data)", marker='x')
+        plt.xlabel("Шаг диалога")
+        plt.ylabel("Токены (Total)")
+        plt.legend()
+        plt.show()
 
     #
     # plt.figure(figsize=(10, 5))
@@ -270,8 +346,9 @@ if __name__ == "__main__":
     #
     # for msg in result["messages"]:
     #     msg.pretty_print()
-    close_runtime()
-    if 'handler' in locals():
+    if "close_runtime" in locals():
+        close_runtime()
+    if handler is not None:
         try:
             client.flush()
             time.sleep(10)

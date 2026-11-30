@@ -42,6 +42,11 @@ async def _send_result(message, result: dict) -> None:
             await message.reply_text(text[start:start + 3900])
     if result.get("trace_url"):
         logger.info("Langfuse trace: %s", result["trace_url"])
+    if result.get("planner_tokens") or result.get("executor_tokens"):
+        logger.info(
+            "Memento token usage: planner=%s executor=%s",
+            result.get("planner_tokens", 0), result.get("executor_tokens", 0),
+        )
     for pause in result.get("interrupts", []):
         value = pause.get("value", {})
         details = value.get("details", "Проверьте действие перед подтверждением.")

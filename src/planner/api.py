@@ -1,0 +1,191 @@
+"""Optional HTTP meta-planner that orchestrates the existing agent executor."""
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from src.database.migrations import upgrade_database
+from src.database.session import get_default_session_factory
+from src.planner.models import PlannerRun
+from src.planner.service import close_idle_cases, resume_planner, run_planner
+
+load_dotenv()
+logger = logging.getLogger("uvicorn.error")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    token = os.getenv("API_TOKEN", "")
+    if len(token) < 24:
+        raise RuntimeError("Set API_TOKEN to a random string of at least 24 characters.")
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    app.state.token = token
+    app.state.busy = set()
+    upgrade_database()
+    idle_seconds = int(os.getenv("MEMENTO_IDLE_SECONDS", "1800"))
+    task = asyncio.create_task(_idle_case_sweeper(idle_seconds))
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+            from langfuse import get_client
+
+            get_client().flush()
+
+
+app = FastAPI(title="Memento Planner API", lifespan=lifespan)
+
+
+class ChatRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=12000)
+
+
+class ResumeRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=128)
+    interrupt_id: str
+    decision: dict[str, Any]
+
+
+def authorize(authorization: str = Header(default="")) -> None:
+    token = getattr(app.state, "token", "")
+    if not secrets.compare_digest(authorization, f"Bearer {token}"):
+        raise HTTPException(status_code=401, detail="Invalid API token")
+
+
+def _event(kind: str, **fields: Any) -> str:
+    return "data: " + json.dumps({"type": kind, **fields}, ensure_ascii=False) + "\n\n"
+
+
+async def _idle_case_sweeper(idle_seconds: int) -> None:
+    while True:
+        try:
+            count = await asyncio.to_thread(close_idle_cases, idle_seconds)
+            if count:
+                logger.info("Promoted %d completed Memento cases after idle timeout", count)
+        except Exception:
+            logger.exception("Could not close idle Memento cases")
+        await asyncio.sleep(min(60, max(5, idle_seconds // 6)))
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok", "executor": os.getenv("AGENT_API_URL", "http://agent-api:8000")}
+
+
+@app.get("/state/{thread_id}", dependencies=[Depends(authorize)])
+async def state(thread_id: str, user_id: str) -> dict[str, Any]:
+    with get_default_session_factory()() as session:
+        row = session.scalar(select(PlannerRun).where(
+            PlannerRun.user_id == user_id, PlannerRun.thread_id == thread_id
+        ))
+    pending = []
+    if row and row.state.get("pending"):
+        pending = [{"id": row.state.get("interrupt_id"), "value": {"details": "Планировщик ожидает подтверждение действия исполнителя."}}]
+    return {"messages": 0, "interrupts": pending}
+
+
+@app.delete("/thread/{thread_id}", dependencies=[Depends(authorize)])
+async def clear(thread_id: str, user_id: str) -> dict[str, str]:
+    with get_default_session_factory()() as session:
+        row = session.scalar(select(PlannerRun).where(
+            PlannerRun.user_id == user_id, PlannerRun.thread_id == thread_id
+        ))
+        executor_thread = row.state.get("executor_thread") if row else None
+        if row:
+            session.delete(row)
+            session.commit()
+    if executor_thread:
+        base = os.getenv("AGENT_API_URL", "http://agent-api:8000").rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+                await client.delete(
+                    f"{base}/thread/{quote(executor_thread, safe='')}",
+                    params={"user_id": user_id},
+                    headers={"Authorization": f"Bearer {app.state.token}"},
+                )
+        except httpx.HTTPError:
+            logger.exception("Could not clear planner executor thread")
+    return {"status": "deleted"}
+
+
+async def _stream(thread_id: str, body: ChatRequest, resume: ResumeRequest | None = None):
+    key = f"{body.user_id}:{thread_id}"
+    logger.info(
+        "Memento API request received action=%s user=%s thread=%s chars=%d",
+        "resume" if resume else "chat", body.user_id, thread_id, len(body.text),
+    )
+    if key in app.state.busy:
+        raise HTTPException(status_code=409, detail="This planner conversation is busy")
+    app.state.busy.add(key)
+
+    async def events():
+        try:
+            if resume:
+                result = await resume_planner(body.user_id, thread_id, resume.interrupt_id, resume.decision)
+            else:
+                result = await run_planner(body.user_id, thread_id, body.text)
+            logger.info(
+                "Memento API request completed user=%s thread=%s planner_tokens=%d executor_tokens=%d tools=%d waiting=%s",
+                body.user_id, thread_id, result.get("planner_tokens", 0),
+                result.get("executor_tokens", 0), len(result.get("tools", [])),
+                bool(result.get("interrupts")),
+            )
+            if result.get("text"):
+                yield _event("text", text=result["text"])
+            for pause in result.get("interrupts", []):
+                yield _event("interrupt", id=pause.get("id"), value=pause.get("value", {}))
+            yield _event(
+                "planner_usage", total_tokens=result.get("planner_tokens", 0),
+                executor_tokens=result.get("executor_tokens", 0),
+                executor_tools=len(result.get("tools", [])),
+            )
+            for trace_url in result.get("trace_urls", []):
+                yield _event("trace", url=trace_url)
+            yield _event("done", waiting=bool(result.get("interrupts")))
+        except Exception as error:
+            logger.exception("Memento planner failed for %s", key)
+            if isinstance(error, ValueError):
+                message = str(error)
+            elif isinstance(error, httpx.HTTPStatusError):
+                message = f"Agent API returned HTTP {error.response.status_code}. Check agent-api logs."
+            elif isinstance(error, httpx.RequestError):
+                message = "Planner could not reach agent-api. Check AGENT_API_URL and container health."
+            else:
+                details = str(error).strip()
+                message = f"Planner failed ({type(error).__name__}): {details[:300]}"
+            yield _event("error", message=message)
+        finally:
+            app.state.busy.discard(key)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/chat/{thread_id}", dependencies=[Depends(authorize)])
+async def chat(thread_id: str, body: ChatRequest):
+    return await _stream(thread_id, body)
+
+
+@app.post("/resume/{thread_id}", dependencies=[Depends(authorize)])
+async def resume(thread_id: str, body: ResumeRequest):
+    return await _stream(thread_id, ChatRequest(user_id=body.user_id, text="resume"), body)
