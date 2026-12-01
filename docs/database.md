@@ -76,6 +76,69 @@ directly, or filter Tracing by the `session-07` tag. Telegram traces carry the
 To run the Telegram bot instead, follow [`telegram.md`](telegram.md). It uses
 the same agent database and can run alongside Langfuse.
 
+## Inspect planner and agent data
+
+The planner case bank, pending planner conversation state, tasks, and calendar
+events are stored in the `agent-postgres` container. The data remains in the
+named `agent_postgres_data` volume when the containers stop.
+
+Open a PostgreSQL shell from PowerShell:
+
+```powershell
+docker compose -f docker-compose.agent.yml --profile planner exec agent-postgres psql -U llm_agent -d llm_agent
+```
+
+If `AGENT_DB_USER` or `AGENT_DB_NAME` differs from the defaults in `.env`, use
+those values instead. In `psql`, list tables and inspect the latest planner
+cases:
+
+```sql
+\dt
+SELECT id, user_id, thread_id, reward, evidence, created_at, last_activity,
+       task_text, plan, outcome
+FROM planner_cases
+ORDER BY id DESC
+LIMIT 20;
+```
+
+`reward = 1` is a successful labeled case, `reward = 0` is a negative case, and
+`reward IS NULL` means a successful calendar/task mutation is waiting for the
+idle timeout, or the user explicitly saved a case without enough evidence to
+label its quality. `plan` stores structured steps; `outcome` stores a short
+narrative Memento precedent generated from the executor's tool results. Older
+rows may still contain JSON text in `outcome`. Inspect saved planner conversation state with:
+
+```sql
+SELECT user_id, thread_id, state, updated_at
+FROM planner_runs
+ORDER BY updated_at DESC
+LIMIT 20;
+```
+
+Inspect the actual schedule data separately:
+
+```sql
+SELECT id, user_id, title, description, deadline, status, created_at
+FROM tasks
+ORDER BY id DESC
+LIMIT 20;
+
+SELECT id, user_id, event_date, start_time, end_time, title, description
+FROM calendar_events
+ORDER BY id DESC
+LIMIT 20;
+```
+
+Exit `psql` with `\q`. A request that fails in the meta-planner model call never
+reaches the executor, so it will not create a task, calendar event, or planner
+case. The Alembic migration still creates the planner tables at service startup.
+
+For live request logs, use a second PowerShell window:
+
+```powershell
+docker compose -f docker-compose.agent.yml --profile planner logs -f planner-api agent-api
+```
+
 ### If ClickHouse migrations are dirty
 
 Langfuse v4 requires ClickHouse 25.12 or newer. If an earlier ClickHouse

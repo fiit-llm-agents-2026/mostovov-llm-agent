@@ -1,5 +1,3 @@
-"""Per-user episodic cases and resumable planner runs."""
-
 from datetime import datetime, timezone
 
 from sqlalchemy import DateTime, Integer, JSON, String, Text, UniqueConstraint

@@ -28,7 +28,9 @@ PLANNER_SYSTEM = """Ты — мета-планировщик личного ка
 Запросы о личном расписании, задачах и изменениях всегда передавай исполнителю как подзадачи; не отвечай на них напрямую. Финальный ответ без вызова исполнителя допустим только для приветствия или другого простого сообщения без данных пользователя.
 После получения результата исполнителя не повторяй выполненный поиск или действие. Добавляй подзадачу повторно только если результат прямо показывает, что необходимое действие не выполнено и требуется конкретный следующий шаг. Не разбивай задачу на повторные формулировки одного действия.
 Ответ всегда должен быть одним JSON-объектом без Markdown: либо {"plan":[{"id":1,"description":"..."}]}, либо {"final_answer":"..."}. После результата исполнителя финальный ответ должен содержать только итог и важные детали, обычно 1–3 коротких предложения. Не перечисляй лишние находки и не предлагай дополнительные услуги."""
-PLANNER_FINAL_PROMPT = """Составь короткий итоговый ответ пользователю по исходному запросу и результатам исполнителя. Обычно достаточно 1–3 предложений. Укажи только подтверждённый итог и важные детали (дата, время, название или ID, если они есть). Не описывай внутреннюю последовательность вызовов инструментов, не выдумывай результат и не предлагай дополнительную помощь."""
+PLANNER_FINAL_PROMPT = """Ты формируешь outcome-прецедент для долговременной памяти, а не ответ пользователю.
+Ответь кратко: обычно 1–2 коротких предложения. Укажи план того, как выполнялась задача: какие инструменты и в какой последовательности вызывались, какие результаты они получили и как эти результаты повлияли на решение. Можешь указать основные тонкие места или неудачные попытки.
+Не пересказывай каждый шаг поиска; опиши полезный для будущего планировщика прецедент. Не перечисляй похожие записи и не предлагай дополнительную помощь. Используй только данные из запроса, плана, результатов исполнителя и инструментов. Верни обычный связный текст, не JSON."""
 
 def _model():
     global _MODEL
@@ -470,27 +472,32 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                     )
         final = data.get("final_answer")
         if final:
-            final_text = str(final)
+            user_text = str(final)
+            memory_outcome = user_text
             if history:
-                final_response, final_traces = await _invoke_planner([
+                memory_response, final_traces = await _invoke_planner([
                     SystemMessage(content=PLANNER_FINAL_PROMPT),
-                    HumanMessage(content=json.dumps({"request": text, "results": history}, ensure_ascii=False)),
+                    HumanMessage(content=json.dumps({
+                        "request": text, "plan": complete_plan, "results": history,
+                        "tool_results": all_tools,
+                    }, ensure_ascii=False)),
                 ], user_id, thread_id, purpose="final-response")
                 trace_urls.extend(final_traces)
-                final_usage = getattr(final_response, "usage_metadata", None) or {}
+                final_usage = getattr(memory_response, "usage_metadata", None) or {}
                 used_tokens += int(final_usage.get("total_tokens", 0) or 0)
-                final_text = str(final_response.content or final_text)
+                memory_outcome = str(memory_response.content or user_text)
+                user_text = str(history[-1].get("result") or user_text)
             memory = _memory_draft(
-                user_id, thread_id, text, complete_plan, history, all_tools, final_text
+                user_id, thread_id, text, complete_plan, memory_outcome, all_tools
             )
             pending_memories.append(memory)
             _save_run(user_id, thread_id, {
                 "pending": False,
-                "conversation": (conversation_with_request + [{"role": "assistant", "content": final_text}])[-12:],
+                "conversation": (conversation_with_request + [{"role": "assistant", "content": user_text}])[-12:],
                 "pending_memories": pending_memories[-20:],
             })
             return {
-                "text": final_text, "interrupts": [], "trace_url": None,
+                "text": user_text, "interrupts": [], "trace_url": None,
                 "planner_tokens": used_tokens, "executor_tokens": executor_tokens,
                 "trace_urls": trace_urls, "tools": all_tools, "memory_id": memory["id"],
             }
@@ -555,22 +562,27 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                 result["trace_urls"] = trace_urls
                 return result
             await _delete_agent_thread(user_id, executor_thread)
-        # A successful executor run is enough to finish the turn. Replanning is
-        # reserved for failed tool actions; a separate final-response call below
-        # turns the executor results into the user-facing answer.
+        # A successful executor run is enough to finish planning. Replanning is
+        # reserved for failed tool actions; final-response below writes a textual
+        # precedent for Memento. The executor's own answer goes back to the user.
         if not any(item.get("status") == "error" for item in all_tools[cycle_tool_start:]):
             break
 
-    final_response, planner_traces = await _invoke_planner([
+    memory_response, planner_traces = await _invoke_planner([
         SystemMessage(content=PLANNER_FINAL_PROMPT),
-        HumanMessage(content=json.dumps({"request": text, "results": history}, ensure_ascii=False)),
+        HumanMessage(content=json.dumps({
+            "request": text, "plan": complete_plan, "results": history,
+            "tool_results": all_tools,
+        }, ensure_ascii=False)),
     ], user_id, thread_id, purpose="final-response")
     trace_urls.extend(planner_traces)
-    final_usage = getattr(final_response, "usage_metadata", None) or {}
+    final_usage = getattr(memory_response, "usage_metadata", None) or {}
     used_tokens += int(final_usage.get("total_tokens", 0) or 0)
-    final_text = str(final_response.content or "")
+    user_text = str(history[-1].get("result") or "") if history else ""
+    memory_outcome = str(memory_response.content or user_text)
+    user_text = user_text or memory_outcome
     memory = _memory_draft(
-        user_id, thread_id, text, complete_plan, history, all_tools, final_text
+        user_id, thread_id, text, complete_plan, memory_outcome, all_tools
     )
     pending_memories.append(memory)
     logger.info(
@@ -579,11 +591,11 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
     )
     _save_run(user_id, thread_id, {
         "pending": False,
-        "conversation": (conversation_with_request + [{"role": "assistant", "content": final_text}])[-12:],
+        "conversation": (conversation_with_request + [{"role": "assistant", "content": user_text}])[-12:],
         "pending_memories": pending_memories[-20:],
     })
     return {
-        "text": final_text, "interrupts": [],
+        "text": user_text, "interrupts": [],
         "trace_url": None, "planner_tokens": used_tokens,
         "executor_tokens": executor_tokens, "trace_urls": trace_urls, "tools": all_tools,
         "memory_id": memory["id"],
@@ -649,18 +661,24 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
             return result
         await _delete_agent_thread(user_id, executor_thread)
 
-    summary, planner_traces = await _invoke_planner([
+    memory_response, planner_traces = await _invoke_planner([
         SystemMessage(content=PLANNER_FINAL_PROMPT),
-        HumanMessage(content=json.dumps({"request": state["request"], "results": state["history"]}, ensure_ascii=False)),
+        HumanMessage(content=json.dumps({
+            "request": state["request"], "plan": state["plan"],
+            "results": state["history"], "tool_results": state["tools"],
+        }, ensure_ascii=False)),
     ], user_id, thread_id, purpose="final-response")
-    summary_usage = getattr(summary, "usage_metadata", None) or {}
+    summary_usage = getattr(memory_response, "usage_metadata", None) or {}
     planner_tokens = state["planner_tokens"] + int(summary_usage.get("total_tokens", 0) or 0)
+    user_text = str(state["history"][-1].get("result") or "") if state["history"] else ""
+    memory_outcome = str(memory_response.content or user_text)
+    user_text = user_text or memory_outcome
     memory = _memory_draft(
         user_id, thread_id, state["request"], state["plan"],
-        state["history"], state["tools"], str(summary.content or ""),
+        memory_outcome, state["tools"],
     )
     conversation = list(state.get("conversation", []))
-    conversation.append({"role": "assistant", "content": str(summary.content or "")})
+    conversation.append({"role": "assistant", "content": user_text})
     pending_memories = list(state.get("pending_memories", []))
     pending_memories.append(memory)
     _save_run(user_id, thread_id, {
@@ -668,7 +686,7 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
         "pending_memories": pending_memories[-20:],
     })
     return {
-        "text": str(summary.content or ""), "interrupts": [], "trace_url": None,
+        "text": user_text, "interrupts": [], "trace_url": None,
         "planner_tokens": planner_tokens,
         "executor_tokens": state["executor_tokens"],
         "trace_urls": state["trace_urls"] + planner_traces, "tools": state["tools"],
@@ -676,7 +694,7 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
     }
 
 
-def _memory_draft(user_id, thread_id, text, plan, history, tools, final_answer="") -> dict[str, Any]:
+def _memory_draft(user_id, thread_id, text, plan, outcome, tools) -> dict[str, Any]:
     write_tools = {
         "calendar_add_event", "calendar_delete_event", "calendar_update_event_details",
         "calendar_reschedule_event", "task_create", "task_complete", "task_update", "task_delete",
@@ -694,25 +712,9 @@ def _memory_draft(user_id, thread_id, text, plan, history, tools, final_answer="
         reward, evidence = None, "pending_success"
     else:
         reward, evidence = None, "user_saved"
-    execution_record = {
-        "final_answer": final_answer,
-        "steps": [
-            {"id": step.get("id"), "action": step.get("description", "")}
-            for step in plan
-        ],
-        "functions": [
-            {
-                "name": item.get("name"),
-                "status": item.get("status", "unknown"),
-                "result": " ".join(str(item.get("result", "")).split())[:400],
-            }
-            for item in tools
-            if item.get("name") in write_tools
-        ],
-    }
     return {
         "id": uuid4().hex[:16], "thread_id": thread_id, "task_text": text, "plan": plan,
-        "outcome": json.dumps(execution_record, ensure_ascii=False),
+        "outcome": str(outcome),
         "reward": reward, "evidence": evidence,
     }
 
