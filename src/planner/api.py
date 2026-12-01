@@ -19,7 +19,7 @@ from sqlalchemy import select
 from src.database.migrations import upgrade_database
 from src.database.session import get_default_session_factory
 from src.planner.models import PlannerRun
-from src.planner.service import close_idle_cases, resume_planner, run_planner
+from src.planner.service import close_idle_cases, resolve_memory_choice, resume_planner, run_planner
 
 load_dotenv()
 logger = logging.getLogger("uvicorn.error")
@@ -30,10 +30,13 @@ async def lifespan(app: FastAPI):
     token = os.getenv("API_TOKEN", "")
     if len(token) < 24:
         raise RuntimeError("Set API_TOKEN to a random string of at least 24 characters.")
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
     logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        level=log_level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        force=True,
     )
+    logging.getLogger("app.planner").setLevel(log_level)
     app.state.token = token
     app.state.busy = set()
     upgrade_database()
@@ -65,6 +68,11 @@ class ResumeRequest(BaseModel):
     user_id: str = Field(min_length=1, max_length=128)
     interrupt_id: str
     decision: dict[str, Any]
+
+
+class MemoryChoice(BaseModel):
+    user_id: str = Field(min_length=1, max_length=128)
+    save: bool
 
 
 def authorize(authorization: str = Header(default="")) -> None:
@@ -135,6 +143,8 @@ async def _stream(thread_id: str, body: ChatRequest, resume: ResumeRequest | Non
         "Memento API request received action=%s user=%s thread=%s chars=%d",
         "resume" if resume else "chat", body.user_id, thread_id, len(body.text),
     )
+    if not resume and os.getenv("LOG_REQUEST_CONTENT", "false").lower() in {"1", "true", "yes", "on"}:
+        logger.info("Memento request text user=%s thread=%s text=%r", body.user_id, thread_id, body.text[:2000])
     if key in app.state.busy:
         raise HTTPException(status_code=409, detail="This planner conversation is busy")
     app.state.busy.add(key)
@@ -162,6 +172,8 @@ async def _stream(thread_id: str, body: ChatRequest, resume: ResumeRequest | Non
             )
             for trace_url in result.get("trace_urls", []):
                 yield _event("trace", url=trace_url)
+            if result.get("memory_id"):
+                yield _event("memory_prompt", memory_id=result["memory_id"])
             yield _event("done", waiting=bool(result.get("interrupts")))
         except Exception as error:
             logger.exception("Memento planner failed for %s", key)
@@ -189,3 +201,11 @@ async def chat(thread_id: str, body: ChatRequest):
 @app.post("/resume/{thread_id}", dependencies=[Depends(authorize)])
 async def resume(thread_id: str, body: ResumeRequest):
     return await _stream(thread_id, ChatRequest(user_id=body.user_id, text="resume"), body)
+
+
+@app.post("/memory/{memory_id}", dependencies=[Depends(authorize)])
+async def memory_choice(memory_id: str, body: MemoryChoice):
+    found = await asyncio.to_thread(resolve_memory_choice, body.user_id, memory_id, body.save)
+    if not found:
+        raise HTTPException(status_code=404, detail="Memory choice is expired or already handled")
+    return {"status": "saved" if body.save else "discarded"}

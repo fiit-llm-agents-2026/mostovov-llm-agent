@@ -29,6 +29,7 @@ async def _stream(path: str, payload: dict, thread_id: str) -> dict:
     trace_url = None
     planner_tokens = 0
     executor_tokens = 0
+    memory_id = None
     done = False
     timeout = 3600 if os.getenv("MEMENTO_ENABLED", "false").lower() in {"1", "true", "yes", "on"} else 180
     use_proxy = os.getenv("MEMENTO_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}
@@ -53,6 +54,8 @@ async def _stream(path: str, payload: dict, thread_id: str) -> dict:
                 elif event["type"] == "planner_usage":
                     planner_tokens += int(event.get("total_tokens", 0) or 0)
                     executor_tokens += int(event.get("executor_tokens", 0) or 0)
+                elif event["type"] == "memory_prompt":
+                    memory_id = event.get("memory_id")
                 elif event["type"] == "error":
                     raise RuntimeError(event["message"])
                 elif event["type"] == "done":
@@ -62,6 +65,7 @@ async def _stream(path: str, payload: dict, thread_id: str) -> dict:
     return {
         "text": "".join(answer), "interrupts": interrupts, "trace_url": trace_url,
         "planner_tokens": planner_tokens, "executor_tokens": executor_tokens,
+        "memory_id": memory_id,
     }
 
 
@@ -94,5 +98,14 @@ async def clear(thread_id: str, user_id: str) -> None:
             f"{_base_url()}/thread/{quote(thread_id, safe='')}",
             params={"user_id": user_id},
             headers=_headers(),
+        )
+        response.raise_for_status()
+
+
+async def choose_memory(memory_id: str, user_id: str, save: bool) -> None:
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            f"{_base_url()}/memory/{quote(memory_id, safe='')}",
+            json={"user_id": user_id, "save": save}, headers=_headers(),
         )
         response.raise_for_status()

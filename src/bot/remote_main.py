@@ -7,6 +7,7 @@ import os
 from dotenv import load_dotenv
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -17,7 +18,7 @@ from telegram.ext import (
     filters,
 )
 
-from src.bot.api_client import ask, clear, resume, state
+from src.bot.api_client import ask, choose_memory, clear, resume, state
 from src.bot.session_service import TelegramSessionService
 from src.database.session import get_default_session_factory
 
@@ -47,6 +48,13 @@ async def _send_result(message, result: dict) -> None:
             "Memento token usage: planner=%s executor=%s",
             result.get("planner_tokens", 0), result.get("executor_tokens", 0),
         )
+    if result.get("memory_id"):
+        memory_id = result["memory_id"]
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("💾 Сохранить в Memento", callback_data=f"memory:yes:{memory_id}"),
+            InlineKeyboardButton("Не сохранять", callback_data=f"memory:no:{memory_id}"),
+        ]])
+        await message.reply_text("Сохранить этот запрос и результат в память Memento?", reply_markup=keyboard)
     for pause in result.get("interrupts", []):
         value = pause.get("value", {})
         details = value.get("details", "Проверьте действие перед подтверждением.")
@@ -168,11 +176,40 @@ async def decision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await query.message.reply_text("Это подтверждение уже обработано или устарело.")
             return
         result = await resume(thread_id, str(user_id), interrupt_id, {"type": action})
-        await query.message.edit_reply_markup(reply_markup=None)
-        await _send_result(query.message, result)
     except Exception:
         logger.exception("Could not resume agent action")
-        await query.message.reply_text("Не удалось применить решение. Проверь логи API.")
+        await query.message.reply_text(
+            "Не удалось получить подтверждение результата. Проверь расписание перед повтором действия."
+        )
+        return
+
+    try:
+        await query.message.edit_reply_markup(reply_markup=None)
+    except TelegramError:
+        # The executor may already have committed its changes. A Telegram
+        # timeout while clearing the button must not report the action as failed.
+        logger.warning("Action resumed, but Telegram could not clear its confirmation buttons", exc_info=True)
+    try:
+        await _send_result(query.message, result)
+    except TelegramError:
+        logger.exception("Action resumed, but Telegram could not deliver the result message")
+
+
+async def memory_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    await query.answer()
+    user_id, _ = _identity(update)
+    _, choice, memory_id = (query.data or "").split(":", 2)
+    try:
+        await choose_memory(memory_id, str(user_id), choice == "yes")
+        await query.edit_message_text(
+            "Сохранено в память Memento." if choice == "yes" else "Не сохраняю этот запрос."
+        )
+    except Exception:
+        logger.exception("Could not apply Memento memory choice")
+        await query.message.reply_text("Не удалось обновить память Memento. Проверь логи planner-api.")
 
 
 async def post_init(application: Application) -> None:
@@ -210,6 +247,7 @@ def main() -> None:
     application.add_handler(CommandHandler("end", end_chat, filters=private_chat))
     application.add_handler(CommandHandler("status", status, filters=private_chat))
     application.add_handler(CallbackQueryHandler(decision, pattern=r"^decision:"))
+    application.add_handler(CallbackQueryHandler(memory_choice, pattern=r"^memory:"))
     application.add_handler(MessageHandler(private_chat & filters.TEXT & ~filters.COMMAND, on_message))
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 

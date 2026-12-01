@@ -32,7 +32,10 @@ services:
       API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
       DATABASE_URL: postgresql+psycopg://${AGENT_DB_USER:-llm_agent}:${AGENT_DB_PASSWORD:-local-agent-only}@agent-postgres:5432/${AGENT_DB_NAME:-llm_agent}
       AGENT_MEMORY_DB_PATH: /app/data/agent_memory.db
+      AGENT_LONG_TERM_MEMORY_ENABLED: ${AGENT_LONG_TERM_MEMORY_ENABLED:-true}
       LANGFUSE_HOST: ${LANGFUSE_DOCKER_URL:-http://host.docker.internal:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_REQUEST_CONTENT: ${LOG_REQUEST_CONTENT:-false}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
@@ -83,6 +86,8 @@ services:
       AGENT_API_URL: http://agent-api:8000
       MEMENTO_IDLE_SECONDS: ${MEMENTO_IDLE_SECONDS:-1800}
       LANGFUSE_HOST: ${LANGFUSE_DOCKER_URL:-http://host.docker.internal:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_REQUEST_CONTENT: ${LOG_REQUEST_CONTENT:-false}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["uvicorn", "src.planner.api:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]

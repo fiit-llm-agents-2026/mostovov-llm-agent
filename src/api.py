@@ -55,10 +55,13 @@ async def lifespan(app: FastAPI):
     if len(token) < 24:
         raise RuntimeError("Set API_TOKEN to a random string of at least 24 characters.")
 
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
     logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        level=log_level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        force=True,
     )
+    logging.getLogger("app.agent").setLevel(log_level)
     app.state.token = token
     app.state.busy: set[str] = set()
     upgrade_database()
@@ -142,6 +145,8 @@ async def _stream(thread_id: str, body: ChatRequest, resume: bool = False,
         "Agent API request received action=%s user=%s thread=%s chars=%d",
         "resume" if resume else "chat", body.user_id, thread_id, len(body.text),
     )
+    if not resume and os.getenv("LOG_REQUEST_CONTENT", "false").lower() in {"1", "true", "yes", "on"}:
+        logger.info("Agent API request text user=%s thread=%s text=%r", body.user_id, thread_id, body.text[:2000])
     if key in app.state.busy:
         raise HTTPException(status_code=409, detail="This conversation is busy; retry shortly.")
     app.state.busy.add(key)

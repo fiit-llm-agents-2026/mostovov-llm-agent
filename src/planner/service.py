@@ -13,7 +13,7 @@ import httpx
 from langchain.chat_models import init_chat_model
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import OpenAIEmbeddings
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy import update
 
 from src.database.session import get_default_session_factory, session_scope
@@ -24,12 +24,11 @@ _MODEL = None
 _EMBEDDINGS = None
 
 PLANNER_SYSTEM = """Ты — мета-планировщик личного календарного агента. Составляй компактный план из конкретных подзадач для существующего агента-исполнителя. Обычно достаточно одной подзадачи; не возвращай больше трёх.
-Учитывай похожие успешные и неуспешные случаи, но проверяй их применимость к текущему расписанию. Не выдумывай факты о календаре: исполнитель проверит их инструментами. Не пересказывай запрос пользователя в описании подзадачи. Не создавай подзадачи ради разбивки.
+Учитывай похожие успешные и неуспешные случаи, но проверяй их применимость к текущему расписанию. У случая без reward нет оценки успешности: пользователь сохранил его как контекст, но это не означает, что план был успешным. Не выдумывай факты о календаре: исполнитель проверит их инструментами. Не пересказывай запрос пользователя в описании подзадачи. Не создавай подзадачи ради разбивки.
 Запросы о личном расписании, задачах и изменениях всегда передавай исполнителю как подзадачи; не отвечай на них напрямую. Финальный ответ без вызова исполнителя допустим только для приветствия или другого простого сообщения без данных пользователя.
 После получения результата исполнителя не повторяй выполненный поиск или действие. Добавляй подзадачу повторно только если результат прямо показывает, что необходимое действие не выполнено и требуется конкретный следующий шаг. Не разбивай задачу на повторные формулировки одного действия.
 Ответ всегда должен быть одним JSON-объектом без Markdown: либо {"plan":[{"id":1,"description":"..."}]}, либо {"final_answer":"..."}. После результата исполнителя финальный ответ должен содержать только итог и важные детали, обычно 1–3 коротких предложения. Не перечисляй лишние находки и не предлагай дополнительные услуги."""
-PLANNER_FINAL_PROMPT = """Ответь кратко: обычно 1–2 коротких предложения. Укажи план того как ты выполнял задачу. Какие инструменты в какой последовательности вызывал, какие результаты инструментов получал и куда ты их передавал. Можешь написать основные тонкие места с которыми столкнулся.
-Не пересказывай процесс поиска, пиши для общего случая, не перечисляй похожие записи без просьбы и не предлагай дополнительную помощь."""
+PLANNER_FINAL_PROMPT = """Составь короткий итоговый ответ пользователю по исходному запросу и результатам исполнителя. Обычно достаточно 1–3 предложений. Укажи только подтверждённый итог и важные детали (дата, время, название или ID, если они есть). Не описывай внутреннюю последовательность вызовов инструментов, не выдумывай результат и не предлагай дополнительную помощь."""
 
 def _model():
     global _MODEL
@@ -79,7 +78,7 @@ def retrieve_cases(user_id: str, task_text: str, top_k: int = 5) -> list[dict[st
         rows = session.scalars(
             select(PlannerCase).where(
                 PlannerCase.user_id == user_id,
-                PlannerCase.reward.is_not(None),
+                or_(PlannerCase.reward.is_not(None), PlannerCase.evidence == "user_saved"),
             )
         ).all()
         candidates = [(row.task_text, row.plan, row.outcome, row.reward, row.embedding) for row in rows]
@@ -191,30 +190,68 @@ def _parse_json(content: Any) -> dict[str, Any]:
     if isinstance(content, list):
         content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
     text = str(content or "").strip()
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        match = re.search(r"\{[\s\S]*\}", text)
-        if match:
-            return json.loads(match.group(0))
-        raise ValueError("Planner returned invalid JSON")
+    decoder = json.JSONDecoder()
+    for offset, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text[offset:])
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        plan = value.get("plan")
+        if (
+            isinstance(plan, list)
+            and plan
+            and all(isinstance(item, dict) and str(item.get("description", "")).strip() for item in plan)
+            and "final_answer" not in value
+        ):
+            return value
+        final_answer = value.get("final_answer")
+        if isinstance(final_answer, str) and final_answer.strip() and "plan" not in value:
+            return value
+    raise ValueError("Planner returned invalid JSON")
 
 
-async def _invoke_planner(messages: list[Any], user_id: str, thread_id: str):
+def _content_text(content: Any) -> str:
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", "")) for part in content if isinstance(part, dict)
+        )
+    return str(content or "")
+
+
+def _repair_messages(request: str, invalid_output: Any, cases: list[dict[str, Any]], history: list[dict[str, str]]):
+    system = (
+        "Предыдущий ответ не соответствовал формату. Исправь только формат и верни ровно один JSON-объект, "
+        'без Markdown: либо {"plan":[{"id":1,"description":"..."}]}, либо '
+        '{"final_answer":"..."}. Сохрани намерение исходного запроса; не выдумывай факты и не добавляй '
+        "уже выполненные действия повторно. Для запроса о расписании или задаче передай работу исполнителю."
+    )
+    payload = {
+        "original_request": request,
+        "invalid_previous_output": _content_text(invalid_output)[:5000],
+        "similar_memento_cases": cases[:3],
+        "completed_executor_steps": history[-5:],
+    }
+    return [SystemMessage(content=system), HumanMessage(content=json.dumps(payload, ensure_ascii=False))]
+
+
+async def _invoke_planner(messages: list[Any], user_id: str, thread_id: str, purpose: str = "planning"):
     model_name = os.getenv("MODEL_CHEAP", "<missing MODEL_CHEAP>")
     provider = os.getenv("LLM_PROVIDER", "openai_compat")
     base_url = os.getenv("LLM_BASE_URL", "Google GenAI") if provider != "google_genai" else "Google GenAI"
     logger.info(
-        "Memento meta-planner model call started user=%s thread=%s provider=%s model=%s endpoint=%s",
-        user_id, thread_id, provider, model_name, base_url,
+        "Memento meta-planner model call started purpose=%s user=%s thread=%s provider=%s model=%s endpoint=%s",
+        purpose, user_id, thread_id, provider, model_name, base_url,
     )
     config: dict[str, Any] = {
-        "run_name": "memento/meta-planner",
+        "run_name": f"memento/{purpose}",
         "metadata": {
             "langfuse_session_id": f"{user_id}:{thread_id}",
             "langfuse_user_id": user_id,
-            "langfuse_tags": ["memento", "planner"],
+            "langfuse_tags": ["memento", "planner", purpose],
         },
     }
     handler = None
@@ -227,14 +264,14 @@ async def _invoke_planner(messages: list[Any], user_id: str, thread_id: str):
         response = await _model().ainvoke(messages, config=config)
     except Exception:
         logger.exception(
-            "Memento meta-planner model call failed user=%s thread=%s provider=%s model=%s endpoint=%s",
-            user_id, thread_id, provider, model_name, base_url,
+            "Memento meta-planner model call failed purpose=%s user=%s thread=%s provider=%s model=%s endpoint=%s",
+            purpose, user_id, thread_id, provider, model_name, base_url,
         )
         raise
     usage = getattr(response, "usage_metadata", None) or {}
     logger.info(
-        "Memento meta-planner model call completed user=%s thread=%s input_tokens=%s output_tokens=%s total_tokens=%s",
-        user_id, thread_id, usage.get("input_tokens", 0), usage.get("output_tokens", 0),
+        "Memento meta-planner model call completed purpose=%s user=%s thread=%s input_tokens=%s output_tokens=%s total_tokens=%s",
+        purpose, user_id, thread_id, usage.get("input_tokens", 0), usage.get("output_tokens", 0),
         usage.get("total_tokens", 0),
     )
     trace_urls = []
@@ -339,6 +376,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
     if saved_state.get("pending"):
         raise RuntimeError("This planner thread is awaiting an executor decision")
     conversation = list(saved_state.get("conversation", []))[-12:]
+    pending_memories = list(saved_state.get("pending_memories", []))
     conversation_with_request = conversation + [{"role": "user", "content": text}]
     mark_user_corrections(user_id, thread_id, text)
     touch_pending_cases(user_id, thread_id)
@@ -364,23 +402,97 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
         response, planner_traces = await _invoke_planner([
             SystemMessage(content=PLANNER_SYSTEM),
             HumanMessage(content=json.dumps(prompt, ensure_ascii=False)),
-        ], user_id, thread_id)
+        ], user_id, thread_id, purpose=f"planning-cycle-{cycle + 1}")
         trace_urls.extend(planner_traces)
         usage = getattr(response, "usage_metadata", None) or {}
         used_tokens += int(usage.get("total_tokens", 0) or 0)
-        data = _parse_json(response.content)
+        try:
+            data = _parse_json(response.content)
+        except ValueError:
+            output_text = _content_text(response.content)
+            logger.warning(
+                "Memento planner returned malformed JSON; retrying format repair "
+                "user=%s thread=%s cycle=%d output_chars=%d",
+                user_id, thread_id, cycle + 1, len(output_text),
+            )
+            if os.getenv("LOG_REQUEST_CONTENT", "false").lower() in {"1", "true", "yes", "on"}:
+                logger.info(
+                    "Memento malformed planner output user=%s thread=%s output=%r",
+                    user_id, thread_id, output_text[:2000],
+                )
+
+            repaired = None
+            try:
+                repaired, repair_traces = await _invoke_planner(
+                    _repair_messages(text, response.content, cases, history), user_id, thread_id,
+                    purpose="json-format-retry",
+                )
+                trace_urls.extend(repair_traces)
+                repair_usage = getattr(repaired, "usage_metadata", None) or {}
+                used_tokens += int(repair_usage.get("total_tokens", 0) or 0)
+                data = _parse_json(repaired.content)
+                logger.info("Memento planner JSON repair succeeded user=%s thread=%s cycle=%d", user_id, thread_id, cycle + 1)
+            except Exception:
+                logger.exception(
+                    "Memento planner JSON repair failed user=%s thread=%s cycle=%d",
+                    user_id, thread_id, cycle + 1,
+                )
+                if complete_plan:
+                    completed = "; ".join(
+                        " ".join(str(item.get("result", "")).split())[:240]
+                        for item in history if item.get("result")
+                    )
+                    data = {
+                        "final_answer": (
+                            "Планировщик не смог сформировать следующий шаг. "
+                            f"Результаты уже выполненных шагов: {completed or 'нет подтверждённых результатов'}. "
+                            "Новые действия не запускал, чтобы избежать повтора."
+                        )
+                    }
+                else:
+                    fallback = (
+                        "Безопасно выполни исходную просьбу напрямую доступными инструментами. "
+                        "Сначала проверь текущее расписание и конфликты; не выдумывай данные и не повторяй "
+                        "необратимые действия без нужного подтверждения. Исходная просьба: "
+                        f"{text}"
+                    )
+                    if cases:
+                        fallback += (
+                            "\nИспользуй эти похожие случаи Memento как подсказки, адаптируя их к текущему "
+                            "расписанию. Учитывай reward=0 как предупреждение об ошибке, не копируй такое действие: "
+                            + json.dumps(cases[:3], ensure_ascii=False)
+                        )
+                    data = {"plan": [{"id": 1, "description": fallback}]}
+                    logger.warning(
+                        "Memento delegating original request directly after JSON repair failure "
+                        "user=%s thread=%s cycle=%d",
+                        user_id, thread_id, cycle + 1,
+                    )
         final = data.get("final_answer")
         if final:
-            if complete_plan:
-                _store_outcome(user_id, thread_id, text, complete_plan, history, all_tools)
+            final_text = str(final)
+            if history:
+                final_response, final_traces = await _invoke_planner([
+                    SystemMessage(content=PLANNER_FINAL_PROMPT),
+                    HumanMessage(content=json.dumps({"request": text, "results": history}, ensure_ascii=False)),
+                ], user_id, thread_id, purpose="final-response")
+                trace_urls.extend(final_traces)
+                final_usage = getattr(final_response, "usage_metadata", None) or {}
+                used_tokens += int(final_usage.get("total_tokens", 0) or 0)
+                final_text = str(final_response.content or final_text)
+            memory = _memory_draft(
+                user_id, thread_id, text, complete_plan, history, all_tools, final_text
+            )
+            pending_memories.append(memory)
             _save_run(user_id, thread_id, {
                 "pending": False,
-                "conversation": (conversation_with_request + [{"role": "assistant", "content": str(final)}])[-12:],
+                "conversation": (conversation_with_request + [{"role": "assistant", "content": final_text}])[-12:],
+                "pending_memories": pending_memories[-20:],
             })
             return {
-                "text": str(final), "interrupts": [], "trace_url": None,
+                "text": final_text, "interrupts": [], "trace_url": None,
                 "planner_tokens": used_tokens, "executor_tokens": executor_tokens,
-                "trace_urls": trace_urls, "tools": all_tools,
+                "trace_urls": trace_urls, "tools": all_tools, "memory_id": memory["id"],
             }
         tasks = data.get("plan")
         if not isinstance(tasks, list) or not tasks:
@@ -404,6 +516,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
             new_tasks.append(normalized)
         if len(complete_plan) > 8:
             raise ValueError("Planner exceeded the 8-subtask limit")
+        cycle_tool_start = len(all_tools)
         for task in new_tasks:
             description = task["description"]
             logger.info("Memento dispatching subtask id=%s description=%s", task["id"], description)
@@ -428,6 +541,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                 state = {
                     "pending": True,
                     "conversation": conversation_with_request,
+                    "pending_memories": pending_memories,
                     "request": text, "plan_id": plan_id, "plan": complete_plan,
                     "history": history, "tools": all_tools, "planner_tokens": used_tokens,
                     "executor_tokens": executor_tokens, "trace_urls": trace_urls,
@@ -441,27 +555,38 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                 result["trace_urls"] = trace_urls
                 return result
             await _delete_agent_thread(user_id, executor_thread)
+        # A successful executor run is enough to finish the turn. Replanning is
+        # reserved for failed tool actions; a separate final-response call below
+        # turns the executor results into the user-facing answer.
+        if not any(item.get("status") == "error" for item in all_tools[cycle_tool_start:]):
+            break
 
     final_response, planner_traces = await _invoke_planner([
         SystemMessage(content=PLANNER_FINAL_PROMPT),
         HumanMessage(content=json.dumps({"request": text, "results": history}, ensure_ascii=False)),
-    ], user_id, thread_id)
+    ], user_id, thread_id, purpose="final-response")
     trace_urls.extend(planner_traces)
     final_usage = getattr(final_response, "usage_metadata", None) or {}
     used_tokens += int(final_usage.get("total_tokens", 0) or 0)
-    _store_outcome(user_id, thread_id, text, complete_plan, history, all_tools)
+    final_text = str(final_response.content or "")
+    memory = _memory_draft(
+        user_id, thread_id, text, complete_plan, history, all_tools, final_text
+    )
+    pending_memories.append(memory)
     logger.info(
         "Memento request completed user=%s thread=%s planner_tokens=%d executor_tokens=%d",
         user_id, thread_id, used_tokens, executor_tokens,
     )
     _save_run(user_id, thread_id, {
         "pending": False,
-        "conversation": (conversation_with_request + [{"role": "assistant", "content": str(final_response.content or "")}])[-12:],
+        "conversation": (conversation_with_request + [{"role": "assistant", "content": final_text}])[-12:],
+        "pending_memories": pending_memories[-20:],
     })
     return {
-        "text": str(final_response.content or ""), "interrupts": [],
+        "text": final_text, "interrupts": [],
         "trace_url": None, "planner_tokens": used_tokens,
         "executor_tokens": executor_tokens, "trace_urls": trace_urls, "tools": all_tools,
+        "memory_id": memory["id"],
     }
 
 
@@ -527,25 +652,31 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
     summary, planner_traces = await _invoke_planner([
         SystemMessage(content=PLANNER_FINAL_PROMPT),
         HumanMessage(content=json.dumps({"request": state["request"], "results": state["history"]}, ensure_ascii=False)),
-    ], user_id, thread_id)
+    ], user_id, thread_id, purpose="final-response")
     summary_usage = getattr(summary, "usage_metadata", None) or {}
     planner_tokens = state["planner_tokens"] + int(summary_usage.get("total_tokens", 0) or 0)
-    _store_outcome(
+    memory = _memory_draft(
         user_id, thread_id, state["request"], state["plan"],
-        state["history"], state["tools"],
+        state["history"], state["tools"], str(summary.content or ""),
     )
     conversation = list(state.get("conversation", []))
     conversation.append({"role": "assistant", "content": str(summary.content or "")})
-    _save_run(user_id, thread_id, {"pending": False, "conversation": conversation[-12:]})
+    pending_memories = list(state.get("pending_memories", []))
+    pending_memories.append(memory)
+    _save_run(user_id, thread_id, {
+        "pending": False, "conversation": conversation[-12:],
+        "pending_memories": pending_memories[-20:],
+    })
     return {
         "text": str(summary.content or ""), "interrupts": [], "trace_url": None,
         "planner_tokens": planner_tokens,
         "executor_tokens": state["executor_tokens"],
         "trace_urls": state["trace_urls"] + planner_traces, "tools": state["tools"],
+        "memory_id": memory["id"],
     }
 
 
-def _store_outcome(user_id, thread_id, text, plan, history, tools) -> None:
+def _memory_draft(user_id, thread_id, text, plan, history, tools, final_answer="") -> dict[str, Any]:
     write_tools = {
         "calendar_add_event", "calendar_delete_event", "calendar_update_event_details",
         "calendar_reschedule_event", "task_create", "task_complete", "task_update", "task_delete",
@@ -562,9 +693,9 @@ def _store_outcome(user_id, thread_id, text, plan, history, tools) -> None:
     elif mutations:
         reward, evidence = None, "pending_success"
     else:
-        logger.info("Memento outcome not stored: no observable calendar/task mutation user=%s thread=%s", user_id, thread_id)
-        return
+        reward, evidence = None, "user_saved"
     execution_record = {
+        "final_answer": final_answer,
         "steps": [
             {"id": step.get("id"), "action": step.get("description", "")}
             for step in plan
@@ -579,8 +710,56 @@ def _store_outcome(user_id, thread_id, text, plan, history, tools) -> None:
             if item.get("name") in write_tools
         ],
     }
-    save_case(
-        user_id, thread_id, text, plan,
-        json.dumps(execution_record, ensure_ascii=False), reward, evidence,
-    )
-    logger.info("Memento case stored user=%s thread=%s reward=%s evidence=%s", user_id, thread_id, reward, evidence)
+    return {
+        "id": uuid4().hex[:16], "thread_id": thread_id, "task_text": text, "plan": plan,
+        "outcome": json.dumps(execution_record, ensure_ascii=False),
+        "reward": reward, "evidence": evidence,
+    }
+
+
+def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> bool:
+    """Persist a completed interaction only after the user explicitly opts in."""
+    draft = None
+    with session_scope(get_default_session_factory()) as session:
+        rows = session.scalars(select(PlannerRun).where(PlannerRun.user_id == user_id)).all()
+        for row in rows:
+            pending = (row.state or {}).get("pending_memories", [])
+            match = next((item for item in pending if item.get("id") == memory_id), None)
+            if match:
+                draft = dict(match)
+                break
+    if draft is None:
+        return False
+    vector = None
+    if save:
+        try:
+            vector = _embeddings().embed_query(draft["task_text"])
+        except Exception:
+            logger.exception("Could not embed user-approved Memento case; saving without vector")
+        now = datetime.now(timezone.utc)
+    # Remove the one-time choice and insert the case in the same transaction.
+    with session_scope(get_default_session_factory()) as session:
+        rows = session.scalars(select(PlannerRun).where(PlannerRun.user_id == user_id)).all()
+        selected = None
+        for row in rows:
+            state = dict(row.state or {})
+            pending = list(state.get("pending_memories", []))
+            if any(item.get("id") == memory_id for item in pending):
+                state["pending_memories"] = [item for item in pending if item.get("id") != memory_id]
+                row.state = state
+                selected = True
+                break
+        if not selected:
+            return False
+        if save:
+            session.add(PlannerCase(
+                user_id=user_id, thread_id=draft["thread_id"], task_text=draft["task_text"],
+                plan=draft["plan"], outcome=draft["outcome"], reward=draft["reward"],
+                evidence=draft["evidence"], embedding=vector,
+                created_at=now, last_activity=now,
+            ))
+    if save:
+        logger.info("Memento case saved by user choice user=%s memory_id=%s reward=%s", user_id, memory_id, draft["reward"])
+    else:
+        logger.info("Memento case declined by user user=%s memory_id=%s", user_id, memory_id)
+    return True

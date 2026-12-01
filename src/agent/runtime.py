@@ -140,7 +140,13 @@ MEMORY_TOOLS = [
     ),
     create_search_memory_tool(namespace=NAMESPACE),
 ]
-TOOLS.extend(MEMORY_TOOLS)
+LONG_TERM_MEMORY_ENABLED = os.getenv("AGENT_LONG_TERM_MEMORY_ENABLED", "true").lower() not in {
+    "0", "false", "no", "off",
+}
+if LONG_TERM_MEMORY_ENABLED:
+    TOOLS.extend(MEMORY_TOOLS)
+else:
+    logger.info("Long-term agent memory tools are disabled")
 TOOL_NODE = ToolNode(TOOLS)
 model = chat_model("cheap")
 bound_model = model.bind_tools(TOOLS)

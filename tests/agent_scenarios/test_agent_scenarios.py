@@ -20,7 +20,6 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def scenario_context(monkeypatch):
-    # LangGraph runs tools in worker threads; share this in-memory DB connection.
     engine = create_engine(
         "sqlite+pysqlite://",
         connect_args={"check_same_thread": False},
