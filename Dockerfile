@@ -7,22 +7,24 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
 
-WORKDIR /app
-
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
-
-COPY alembic.ini ./alembic.ini
-COPY migrations ./migrations
-COPY src ./src
-
 RUN groupadd --system --gid 10001 agent \
-    && useradd --system --uid 10001 --gid agent --home-dir /app agent \
+    && useradd --no-log-init --system --uid 10001 --gid agent --home-dir /app agent \
     && mkdir -p /app/data \
     && chown -R agent:agent /app
 
+WORKDIR /app
+
+USER agent
+
+COPY --chown=agent:agent pyproject.toml uv.lock ./
+
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY --chown=agent:agent alembic.ini ./alembic.ini
+COPY --chown=agent:agent migrations ./migrations
+COPY --chown=agent:agent src ./src
+
 ENV AGENT_MEMORY_DB_PATH=/app/data/agent_memory.db
 ENV PATH="/app/.venv/bin:$PATH"
-USER agent
 
 CMD ["python", "-m", "src.bot", "--mode", "polling"]
