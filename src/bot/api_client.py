@@ -103,7 +103,7 @@ async def clear(thread_id: str, user_id: str) -> None:
 
 
 async def choose_memory(memory_id: str, user_id: str, save: bool) -> None:
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=600 if save else 30) as client:
         response = await client.post(
             f"{_base_url()}/memory/{quote(memory_id, safe='')}",
             json={"user_id": user_id, "save": save}, headers=_headers(),

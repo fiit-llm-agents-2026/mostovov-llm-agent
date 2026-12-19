@@ -1,5 +1,4 @@
-"""Memento-style case retrieval and meta-planning over the existing agent API."""
-
+import asyncio
 import json
 import logging
 import math
@@ -109,32 +108,6 @@ def retrieve_cases(user_id: str, task_text: str, top_k: int = 5) -> list[dict[st
         }
         for score, task, plan, outcome, reward in scored[:top_k]
     ]
-
-
-def save_case(
-    user_id: str, thread_id: str, task_text: str, plan: list[dict[str, Any]],
-    outcome: str, reward: int | None, evidence: str,
-) -> None:
-    """Store a case; only labeled cases are eligible for future retrieval."""
-    try:
-        vector = _embeddings().embed_query(task_text)
-    except Exception:
-        logger.exception("Could not embed planner case; saving without vector")
-        vector = None
-    now = datetime.now(timezone.utc)
-    with session_scope(get_default_session_factory()) as session:
-        session.add(PlannerCase(
-            user_id=user_id,
-            thread_id=thread_id,
-            task_text=task_text,
-            plan=plan,
-            outcome=outcome,
-            reward=reward,
-            evidence=evidence,
-            embedding=vector,
-            created_at=now,
-            last_activity=now,
-        ))
 
 
 def touch_pending_cases(user_id: str, thread_id: str) -> None:
@@ -478,22 +451,10 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
         final = data.get("final_answer")
         if final:
             user_text = str(final)
-            memory_outcome = user_text
             if history:
-                memory_response, final_traces = await _invoke_planner([
-                    SystemMessage(content=PLANNER_FINAL_PROMPT),
-                    HumanMessage(content=json.dumps({
-                        "request": text, "plan": complete_plan, "results": history,
-                        "tool_results": all_tools,
-                    }, ensure_ascii=False)),
-                ], user_id, thread_id, purpose="final-response")
-                trace_urls.extend(final_traces)
-                final_usage = getattr(memory_response, "usage_metadata", None) or {}
-                used_tokens += int(final_usage.get("total_tokens", 0) or 0)
-                memory_outcome = str(memory_response.content or user_text)
                 user_text = str(history[-1].get("result") or user_text)
             memory = _memory_draft(
-                user_id, thread_id, text, complete_plan, memory_outcome, all_tools
+                user_id, thread_id, text, complete_plan, user_text, history, all_tools
             )
             pending_memories.append(memory)
             _save_run(user_id, thread_id, {
@@ -568,26 +529,13 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                 return result
             await _delete_agent_thread(user_id, executor_thread)
         # A successful executor run is enough to finish planning. Replanning is
-        # reserved for failed tool actions; final-response below writes a textual
-        # precedent for Memento. The executor's own answer goes back to the user.
+        # reserved for failed tool actions.
         if not any(item.get("status") == "error" for item in all_tools[cycle_tool_start:]):
             break
 
-    memory_response, planner_traces = await _invoke_planner([
-        SystemMessage(content=PLANNER_FINAL_PROMPT),
-        HumanMessage(content=json.dumps({
-            "request": text, "plan": complete_plan, "results": history,
-            "tool_results": all_tools,
-        }, ensure_ascii=False)),
-    ], user_id, thread_id, purpose="final-response")
-    trace_urls.extend(planner_traces)
-    final_usage = getattr(memory_response, "usage_metadata", None) or {}
-    used_tokens += int(final_usage.get("total_tokens", 0) or 0)
     user_text = str(history[-1].get("result") or "") if history else ""
-    memory_outcome = str(memory_response.content or user_text)
-    user_text = user_text or memory_outcome
     memory = _memory_draft(
-        user_id, thread_id, text, complete_plan, memory_outcome, all_tools
+        user_id, thread_id, text, complete_plan, user_text, history, all_tools
     )
     pending_memories.append(memory)
     logger.info(
@@ -666,21 +614,10 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
             return result
         await _delete_agent_thread(user_id, executor_thread)
 
-    memory_response, planner_traces = await _invoke_planner([
-        SystemMessage(content=PLANNER_FINAL_PROMPT),
-        HumanMessage(content=json.dumps({
-            "request": state["request"], "plan": state["plan"],
-            "results": state["history"], "tool_results": state["tools"],
-        }, ensure_ascii=False)),
-    ], user_id, thread_id, purpose="final-response")
-    summary_usage = getattr(memory_response, "usage_metadata", None) or {}
-    planner_tokens = state["planner_tokens"] + int(summary_usage.get("total_tokens", 0) or 0)
     user_text = str(state["history"][-1].get("result") or "") if state["history"] else ""
-    memory_outcome = str(memory_response.content or user_text)
-    user_text = user_text or memory_outcome
     memory = _memory_draft(
         user_id, thread_id, state["request"], state["plan"],
-        memory_outcome, state["tools"],
+        user_text, state["history"], state["tools"],
     )
     conversation = list(state.get("conversation", []))
     conversation.append({"role": "assistant", "content": user_text})
@@ -692,14 +629,14 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
     })
     return {
         "text": user_text, "interrupts": [], "trace_url": None,
-        "planner_tokens": planner_tokens,
+        "planner_tokens": state["planner_tokens"],
         "executor_tokens": state["executor_tokens"],
         "trace_urls": state["trace_urls"] + planner_traces, "tools": state["tools"],
         "memory_id": memory["id"],
     }
 
 
-def _memory_draft(user_id, thread_id, text, plan, outcome, tools) -> dict[str, Any]:
+def _memory_draft(user_id, thread_id, text, plan, outcome, results, tools) -> dict[str, Any]:
     write_tools = {
         "calendar_add_event", "calendar_delete_event", "calendar_update_event_details",
         "calendar_reschedule_event", "task_create", "task_complete", "task_update", "task_delete",
@@ -719,13 +656,12 @@ def _memory_draft(user_id, thread_id, text, plan, outcome, tools) -> dict[str, A
         reward, evidence = None, "user_saved"
     return {
         "id": uuid4().hex[:16], "thread_id": thread_id, "task_text": text, "plan": plan,
-        "outcome": str(outcome),
+        "outcome": str(outcome), "results": results, "tool_results": tools,
         "reward": reward, "evidence": evidence,
     }
 
 
-def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> bool:
-    """Persist a completed interaction only after the user explicitly opts in."""
+def _find_pending_memory(user_id: str, memory_id: str) -> dict[str, Any] | None:
     draft = None
     with session_scope(get_default_session_factory()) as session:
         rows = session.scalars(select(PlannerRun).where(PlannerRun.user_id == user_id)).all()
@@ -735,15 +671,13 @@ def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> bool:
             if match:
                 draft = dict(match)
                 break
-    if draft is None:
-        return False
-    vector = None
-    if save:
-        try:
-            vector = _embeddings().embed_query(draft["task_text"])
-        except Exception:
-            logger.exception("Could not embed user-approved Memento case; saving without vector")
-        now = datetime.now(timezone.utc)
+    return draft
+
+
+def _finish_memory_choice(
+    user_id: str, memory_id: str, save: bool,
+    draft: dict[str, Any], vector: list[float] | None,
+) -> bool:
     # Remove the one-time choice and insert the case in the same transaction.
     with session_scope(get_default_session_factory()) as session:
         rows = session.scalars(select(PlannerRun).where(PlannerRun.user_id == user_id)).all()
@@ -759,6 +693,7 @@ def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> bool:
         if not selected:
             return False
         if save:
+            now = datetime.now(timezone.utc)
             session.add(PlannerCase(
                 user_id=user_id, thread_id=draft["thread_id"], task_text=draft["task_text"],
                 plan=draft["plan"], outcome=draft["outcome"], reward=draft["reward"],
@@ -770,3 +705,35 @@ def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> bool:
     else:
         logger.info("Memento case declined by user user=%s memory_id=%s", user_id, memory_id)
     return True
+
+
+async def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> bool:
+    """Only spend model and embedding calls when the user chooses to save."""
+    draft = await asyncio.to_thread(_find_pending_memory, user_id, memory_id)
+    if draft is None:
+        return False
+
+    vector = None
+    if save:
+        if draft.get("results") or draft.get("tool_results"):
+            try:
+                response, _ = await _invoke_planner([
+                    SystemMessage(content=PLANNER_FINAL_PROMPT),
+                    HumanMessage(content=json.dumps({
+                        "request": draft["task_text"],
+                        "plan": draft["plan"],
+                        "results": draft.get("results", []),
+                        "tool_results": draft.get("tool_results", []),
+                    }, ensure_ascii=False)),
+                ], user_id, draft["thread_id"], purpose="memory-outcome")
+                draft["outcome"] = str(response.content or draft["outcome"]).strip()
+            except Exception:
+                logger.exception("Could not summarize user-approved Memento case; using executor answer")
+        try:
+            vector = await asyncio.to_thread(_embeddings().embed_query, draft["task_text"])
+        except Exception:
+            logger.exception("Could not embed user-approved Memento case; saving without vector")
+
+    return await asyncio.to_thread(
+        _finish_memory_choice, user_id, memory_id, save, draft, vector
+    )

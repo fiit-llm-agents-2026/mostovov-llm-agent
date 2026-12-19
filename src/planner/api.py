@@ -210,7 +210,7 @@ async def resume(thread_id: str, body: ResumeRequest):
 
 @app.post("/memory/{memory_id}", dependencies=[Depends(authorize)])
 async def memory_choice(memory_id: str, body: MemoryChoice):
-    found = await asyncio.to_thread(resolve_memory_choice, body.user_id, memory_id, body.save)
+    found = await resolve_memory_choice(body.user_id, memory_id, body.save)
     if not found:
         raise HTTPException(status_code=404, detail="Memory choice is expired or already handled")
     return {"status": "saved" if body.save else "discarded"}
