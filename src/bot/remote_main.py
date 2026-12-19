@@ -238,6 +238,9 @@ def main() -> None:
     )
     mode = parser.parse_args().mode
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    # Telegram's API token is part of the request URL, so avoid logging HTTPX URLs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is missing from .env")

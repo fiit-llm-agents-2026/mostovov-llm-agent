@@ -22,7 +22,7 @@ from src.planner.models import PlannerRun
 from src.planner.service import close_idle_cases, resolve_memory_choice, resume_planner, run_planner
 
 load_dotenv()
-logger = logging.getLogger("uvicorn.error")
+logger = logging.getLogger("app.planner.api")
 
 
 @asynccontextmanager
@@ -37,12 +37,17 @@ async def lifespan(app: FastAPI):
         force=True,
     )
     logging.getLogger("app.planner").setLevel(log_level)
+    logger.setLevel(log_level)
     app.state.token = token
     app.state.busy = set()
     upgrade_database()
     idle_seconds = int(os.getenv("MEMENTO_IDLE_SECONDS", "1800"))
     task = asyncio.create_task(_idle_case_sweeper(idle_seconds))
     try:
+        logger.info(
+            "Planner API startup complete executor=%s idle_seconds=%d",
+            os.getenv("AGENT_API_URL", "http://agent-api:8000"), idle_seconds,
+        )
         yield
     finally:
         task.cancel()

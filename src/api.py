@@ -21,7 +21,7 @@ from src.database.migrations import upgrade_database
 from src.observability.costs import calculate_messages_cost_rub, load_token_rates
 
 load_dotenv()
-logger = logging.getLogger("uvicorn.error")
+logger = logging.getLogger("app.agent.api")
 
 
 def _checkpoint_url() -> str:
@@ -62,6 +62,7 @@ async def lifespan(app: FastAPI):
         force=True,
     )
     logging.getLogger("app.agent").setLevel(log_level)
+    logger.setLevel(log_level)
     app.state.token = token
     app.state.busy: set[str] = set()
     upgrade_database()
@@ -74,6 +75,7 @@ async def lifespan(app: FastAPI):
         app.state.checkpointer = saver
         app.state.graph = create_graph(use_summary=True, checkpointer=saver)
         app.state.persistence = "postgres"
+        logger.info("Agent API startup complete persistence=%s", app.state.persistence)
         if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
             from langfuse import get_client
 
