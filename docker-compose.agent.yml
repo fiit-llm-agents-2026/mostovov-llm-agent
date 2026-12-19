@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    profiles: [remote, planner]
+    profiles: [remote, planner, polling, webhook]
     init: true
     restart: unless-stopped
     env_file:
@@ -132,11 +132,13 @@ services:
       - .env
     environment: &bot-environment
       DATABASE_URL: postgresql+psycopg://${AGENT_DB_USER:-llm_agent}:${AGENT_DB_PASSWORD:-local-agent-only}@agent-postgres:5432/${AGENT_DB_NAME:-llm_agent}
+      API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
+      AGENT_API_URL: http://agent-api:8000
       AGENT_MEMORY_DB_PATH: /app/data/agent_memory.db
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    command: ["python", "-m", "src.bot", "--mode", "polling"]
+    command: ["python", "-m", "src.bot.remote_main", "--mode", "polling"]
     depends_on:
-      agent-postgres:
+      agent-api:
         condition: service_healthy
     volumes:
       - agent_memory_data:/app/data
@@ -157,9 +159,9 @@ services:
       TELEGRAM_WEBHOOK_PATH: ${TELEGRAM_WEBHOOK_PATH:-telegram/webhook}
       TELEGRAM_WEBHOOK_LISTEN: 0.0.0.0
       TELEGRAM_WEBHOOK_PORT: "8080"
-    command: ["python", "-m", "src.bot", "--mode", "webhook"]
+    command: ["python", "-m", "src.bot.remote_main", "--mode", "webhook"]
     depends_on:
-      agent-postgres:
+      agent-api:
         condition: service_healthy
     volumes:
       - agent_memory_data:/app/data

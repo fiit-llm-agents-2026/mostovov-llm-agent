@@ -1,8 +1,10 @@
-"""Telegram transport that forwards requests to ``src.api`` over HTTP."""
+"""Telegram bot client for the Agent API and optional Planner API."""
 
+import argparse
 import asyncio
 import logging
 import os
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -228,6 +230,13 @@ async def post_init(application: Application) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the Telegram API client")
+    parser.add_argument(
+        "--mode", choices=("polling", "webhook"),
+        default=os.getenv("BOT_MODE", "polling"),
+        help="Telegram update transport",
+    )
+    mode = parser.parse_args().mode
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -249,7 +258,28 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(decision, pattern=r"^decision:"))
     application.add_handler(CallbackQueryHandler(memory_choice, pattern=r"^memory:"))
     application.add_handler(MessageHandler(private_chat & filters.TEXT & ~filters.COMMAND, on_message))
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    if mode == "polling":
+        application.run_polling(allowed_updates=Update.ALL_TYPES)
+        return
+
+    webhook_url = os.getenv("TELEGRAM_WEBHOOK_URL", "").strip()
+    webhook_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    webhook_path = os.getenv("TELEGRAM_WEBHOOK_PATH", "telegram/webhook").strip("/")
+    parsed_url = urlparse(webhook_url)
+    if parsed_url.scheme != "https" or not parsed_url.netloc:
+        raise RuntimeError("TELEGRAM_WEBHOOK_URL must be a public https URL")
+    if parsed_url.path.strip("/") != webhook_path:
+        raise RuntimeError("The path in TELEGRAM_WEBHOOK_URL must match TELEGRAM_WEBHOOK_PATH")
+    if not webhook_secret:
+        raise RuntimeError("TELEGRAM_WEBHOOK_SECRET is required in webhook mode")
+    application.run_webhook(
+        listen=os.getenv("TELEGRAM_WEBHOOK_LISTEN", "0.0.0.0"),
+        port=int(os.getenv("TELEGRAM_WEBHOOK_PORT", "8080")),
+        url_path=webhook_path,
+        webhook_url=webhook_url,
+        secret_token=webhook_secret,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":

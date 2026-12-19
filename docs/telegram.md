@@ -6,7 +6,8 @@ using the machine-wide Python 3.9 shown in the earlier startup error. Current
 python-telegram-bot 22.x and LangGraph's PostgreSQL checkpoint package require
 Python 3.10 or newer.
 
-Both launch modes use the standalone `docker-compose.agent.yml` stack:
+Both launch modes use the same Telegram API client and Agent API in the
+standalone `docker-compose.agent.yml` stack:
 
 - `polling` is for local development and needs no public address.
 - `webhook` is for a public server with a domain and HTTPS. Caddy terminates
@@ -20,10 +21,11 @@ database is separate from the Langfuse Compose database.
 1. Open [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the
    token it returns.
 2. Copy `.env.example` to `.env` if you have not already done so. Add the
-   token and your existing LLM settings:
+   Telegram token, API token, and your existing LLM settings:
 
    ```dotenv
    TELEGRAM_BOT_TOKEN=token_from_botfather
+   API_TOKEN=long_random_secret_at_least_24_characters
    LLM_API_KEY=your_model_api_key
    LLM_BASE_URL=https://your-provider.example/v1
    MODEL_CHEAP=your_model_name
@@ -39,22 +41,22 @@ Run `start-agent-tg-local.cmd`, or use PowerShell from the repository root:
 docker compose -f docker-compose.agent.yml --profile polling up --build bot-polling
 ```
 
-The first run builds the Python 3.12 image, starts the dedicated PostgreSQL
-container, applies database migrations, initializes LangGraph checkpoint
-tables, and starts polling. Open your bot in Telegram and send `/start`.
+The first run builds the Python 3.12 image, starts PostgreSQL and the Agent
+API, applies database migrations, initializes LangGraph checkpoint tables,
+and starts the Telegram bot in polling mode. The bot sends requests to the
+Agent API over the Compose network. Open your bot in Telegram and send `/start`.
 Stop it with **Ctrl+C**. View logs with:
 
 ```powershell
 docker compose -f docker-compose.agent.yml --profile polling logs -f bot-polling
 ```
 
-The local database is available on `localhost:5434` if you also want to run
-`main.py` from a host Python environment. For that host process, set
-`DATABASE_URL` to the `AGENT_DB_*` credentials and port in `.env`.
+The local database is available on `localhost:5434` for database inspection.
 
 ## Server webhook
 
-The server needs a domain whose DNS A/AAAA record points to it. Allow inbound
+The webhook bot uses the same Agent API connection as polling. The server needs
+a domain whose DNS A/AAAA record points to it. Allow inbound
 ports 80 and 443 through the host firewall. Set these values in `.env`:
 
 ```dotenv
