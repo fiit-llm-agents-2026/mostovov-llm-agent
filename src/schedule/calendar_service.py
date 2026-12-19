@@ -22,7 +22,6 @@ class CalendarService:
     """Calendar use cases backed by a SQLAlchemy session factory."""
 
     def __init__(self, session_factory: sessionmaker[Session] | str | None = None, user_id: str = "local"):
-        # The path argument keeps the pre-refactor agent wiring import-compatible.
         self._session_factory = session_factory if callable(session_factory) else get_default_session_factory()
         self._user_id = user_id
 

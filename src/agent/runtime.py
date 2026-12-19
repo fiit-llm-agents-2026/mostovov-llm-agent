@@ -71,7 +71,7 @@ MEMORY_RULES = """
 5. Если инструмент возвращает ошибку, сообщи о ней пользователю и не повторяй вызов с теми же неверными данными.
 """
 FULL_PROMPT = PROMPT + "\n\n" + MEMORY_RULES
-SUMMARIZE_AFTER = 4
+SUMMARIZE_AFTER = int(os.getenv("SUMMARIZE_AFTER", "4"))
 
 
 def chat_model(size: str = "cheap", **kwargs: Any):
