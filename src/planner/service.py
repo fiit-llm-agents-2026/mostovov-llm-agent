@@ -38,8 +38,13 @@ def _model():
         name = os.environ["MODEL_CHEAP"]
         key = os.environ["LLM_API_KEY"]
         kwargs: dict[str, Any] = {"timeout": 120, "max_tokens": 1200}
-        if os.getenv("LLM_REASONING_EFFORT"):
-            kwargs["reasoning_effort"] = os.environ["LLM_REASONING_EFFORT"]
+        reasoning_effort = os.getenv("LLM_REASONING_EFFORT")
+        if reasoning_effort and "@reasoning_effort=" in name:
+            logger.warning(
+                "Ignoring LLM_REASONING_EFFORT because MODEL_CHEAP already sets it in the model alias"
+            )
+        elif reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
         if os.getenv("LLM_PROVIDER", "openai_compat") == "google_genai":
             _MODEL = init_chat_model(f"google_genai:{name}", api_key=key, **kwargs)
         else:

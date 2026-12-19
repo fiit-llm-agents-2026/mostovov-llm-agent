@@ -183,6 +183,16 @@ services:
     depends_on:
       - bot-webhook
 
+  dozzle:
+    image: amir20/dozzle:v11.6.3
+    profiles: [logs]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 128m
+
 volumes:
   agent_postgres_data:
   agent_memory_data:
