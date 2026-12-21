@@ -31,6 +31,9 @@ def _checkpoint_url() -> str:
 
 def _config(thread_id: str, user_id: str) -> dict[str, Any]:
     session_id = f"{user_id}:{thread_id}"
+    tags = ["session-08", "api"]
+    if user_id.startswith("scenario-"):
+        tags.append("eval")
     config: dict[str, Any] = {
         "run_name": "scheduling-agent/chat",
         "recursion_limit": 25,
@@ -38,7 +41,7 @@ def _config(thread_id: str, user_id: str) -> dict[str, Any]:
         "metadata": {
             "langfuse_session_id": session_id,
             "langfuse_user_id": user_id,
-            "langfuse_tags": ["session-08", "api"],
+            "langfuse_tags": tags,
         },
     }
     if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):

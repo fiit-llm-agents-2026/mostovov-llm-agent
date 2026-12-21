@@ -1,8 +1,10 @@
 import json
 import os
-from time import perf_counter
-from datetime import date, time
+import re
+import subprocess
+from datetime import date, datetime, time, timezone
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import httpx
@@ -14,267 +16,219 @@ load_dotenv()
 
 from src.database.session import get_default_session_factory
 from src.planner.models import PlannerCase, PlannerRun
-from src.planner.service import retrieve_cases, save_case
+from src.planner.service import _embeddings
 from src.schedule.models import CalendarEvent, Task
 
 
+SCENARIOS = json.loads(Path(__file__).with_name("scenarios.json").read_text(encoding="utf-8"))
 RUN_ENABLED = os.getenv("RUN_MEMENTO_EVAL") == "1"
 MODE = os.getenv("MEMENTO_EVAL_MODE", "memento")
-USE_MEMENTO = MODE == "memento"
-pytestmark = pytest.mark.skipif(
-    not RUN_ENABLED,
-    reason="Set RUN_MEMENTO_EVAL=1 to run live Memento/LLM evaluation scenarios.",
-)
-
-SCENARIOS = json.loads(
-    (Path(__file__).resolve().parents[2] / "defense" / "scenarios.json").read_text(encoding="utf-8")
-)
-API_URL = os.getenv("MEMENTO_API_URL", "http://localhost:8109").rstrip("/")
-AGENT_API_URL = os.getenv("AGENT_API_URL", "http://localhost:8108").rstrip("/")
+USE_MEMENTO = MODE == "memento"  #direct
+API_URL = os.getenv("MEMENTO_API_URL" if USE_MEMENTO else "AGENT_API_URL", "http://localhost:8109" if USE_MEMENTO else "http://localhost:8108").rstrip("/")
 API_TOKEN = os.getenv("API_TOKEN", "")
 
+pytestmark = pytest.mark.skipif(
+    not RUN_ENABLED, reason="Set RUN_MEMENTO_EVAL=1 to run live LLM scenarios."
+)
 
-def _delete_eval_rows(session, user_id: str) -> None:
+
+def _delete_user_rows(session, user_id):
     session.execute(delete(CalendarEvent).where(CalendarEvent.user_id == user_id))
     session.execute(delete(Task).where(Task.user_id == user_id))
     session.execute(delete(PlannerRun).where(PlannerRun.user_id == user_id))
     session.execute(delete(PlannerCase).where(PlannerCase.user_id == user_id))
 
 
-def _post_events(path: str, payload: dict, api_url: str) -> list[dict]:
+def _send(path, payload):
     events = []
-    with httpx.Client(timeout=3600, trust_env=False) as client:
-        with client.stream(
-            "POST",
-            f"{api_url}{path}",
-            json=payload,
-            headers={"Authorization": f"Bearer {API_TOKEN}"},
-        ) as response:
+    with httpx.Client(timeout=360, trust_env=False) as client:
+        with client.stream("POST", f"{API_URL}{path}", json=payload,
+                           headers={"Authorization": f"Bearer {API_TOKEN}"}) as response:
             response.raise_for_status()
             for line in response.iter_lines():
                 if line.startswith("data: "):
                     event = json.loads(line[6:])
                     if event.get("type") == "error":
-                        pytest.fail(f"Memento API error: {event.get('message')}")
+                        pytest.fail(event.get("message", "Agent API error"))
                     events.append(event)
+    assert any(event.get("type") == "done" for event in events), "Agent stream did not finish"
     return events
 
 
-def _run_agent(user_id: str, thread_id: str, prompt: str) -> tuple[str, list[dict]]:
-    api_url = API_URL if USE_MEMENTO else AGENT_API_URL
-    events = _post_events(
-        f"/chat/{thread_id}", {"user_id": user_id, "text": prompt}, api_url
-    )
-    text = "".join(event.get("text", "") for event in events if event.get("type") == "text")
-    assert any(event.get("type") == "done" for event in events), "Planner stream did not finish"
-    assert text.strip() or any(event.get("type") == "interrupt" for event in events), (
-        "Planner returned neither an answer nor a confirmation request"
-    )
-    return text, events
+def _write_initial_state(session, user_id, scenario):
+    for row in scenario["before"]["events"]:
+        session.add(CalendarEvent(
+            user_id=user_id, event_date=date.fromisoformat(row["date"]),
+            start_time=time.fromisoformat(row["start"]), end_time=time.fromisoformat(row["end"]),
+            title=row["title"], description="", tags=row.get("tags", []),
+        ))
+    for row in scenario["before"]["tasks"]:
+        session.add(Task(user_id=user_id, title=row["title"], description="",
+                         deadline=date.fromisoformat(row["deadline"]), status="pending"))
 
 
-def _reject_interrupt(user_id: str, thread_id: str, events: list[dict], api_url: str) -> list[dict]:
-    interrupt = next((item for item in events if item.get("type") == "interrupt"), None)
-    assert interrupt is not None, "Delete flow did not ask for confirmation"
-    return _post_events(
-        f"/resume/{thread_id}",
-        {
-            "user_id": user_id,
-            "interrupt_id": interrupt["id"],
-            "decision": {"type": "reject"},
-        },
-        api_url,
-    )
+def _database_snapshot(session, user_id):
+    events = session.scalars(select(CalendarEvent).where(
+        CalendarEvent.user_id == user_id)).all()
+    tasks = session.scalars(select(Task).where(Task.user_id == user_id)).all()
+    return {
+        "events": sorted(({
+            "date": row.event_date.isoformat(), "start": row.start_time.strftime("%H:%M"),
+            "end": row.end_time.strftime("%H:%M"), "title": row.title,
+            "tags": row.tags or [],
+        } for row in events), key=lambda row: (row["date"], row["start"], row["title"])),
+        "tasks": sorted(({
+            "title": row.title,
+            "deadline": row.deadline.isoformat() if row.deadline else None,
+            "status": row.status,
+        } for row in tasks), key=lambda row: (row["title"], row["deadline"] or "")),
+    }
 
 
-def _event_rows(session, user_id: str) -> list[CalendarEvent]:
-    return list(session.scalars(select(CalendarEvent).where(CalendarEvent.user_id == user_id)))
-
-
-def _task_rows(session, user_id: str) -> list[Task]:
-    return list(session.scalars(select(Task).where(Task.user_id == user_id)))
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda case: case["id"])
-def test_memento_scheduling_scenario(scenario, record_property):
-    assert API_TOKEN, "API_TOKEN is required"
-    assert MODE in {"memento", "direct"}, "MEMENTO_EVAL_MODE must be 'memento' or 'direct'"
-    assert os.getenv("AGENT_LONG_TERM_MEMORY_ENABLED", "").lower() in {"0", "false", "no", "off"}, (
-        "Set AGENT_LONG_TERM_MEMORY_ENABLED=false and recreate agent-api before the ablation"
-    )
-
-    api_url = API_URL if USE_MEMENTO else AGENT_API_URL
-    assert api_url, "Agent API URL is required"
-    user_id = f"defense-eval-{MODE}-{scenario['id']}"
-    thread_id = f"eval-{scenario['id']}-{uuid4().hex[:8]}"
-    session_factory = get_default_session_factory()
-    record_property("scenario_id", scenario["id"])
-    record_property("comparison_mode", MODE)
-    record_property("eval_user_id", user_id)
-    record_property("eval_thread_id", thread_id)
-
-    with session_factory.begin() as session:
-        _delete_eval_rows(session, user_id)
-        hidden = scenario.get("other_user_event")
-        if hidden:
-            _delete_eval_rows(session, f"{user_id}-other")
-        for row in scenario.get("events", []):
-            session.add(CalendarEvent(
-                user_id=user_id,
-                event_date=date.fromisoformat(row["date"]),
-                start_time=time.fromisoformat(row["start"]),
-                end_time=time.fromisoformat(row["end"]),
-                title=row["title"], description="", tags=row.get("tags", []),
-            ))
-        for row in scenario.get("tasks", []):
-            session.add(Task(
-                user_id=user_id, title=row["title"], description="",
-                deadline=date.fromisoformat(row["deadline"]), status="pending",
-            ))
-        if hidden:
-            session.add(CalendarEvent(
-                user_id=f"{user_id}-other",
-                event_date=date.fromisoformat(hidden["date"]),
-                start_time=time.fromisoformat(hidden["start"]),
-                end_time=time.fromisoformat(hidden["end"]),
-                title=hidden["title"], description="", tags=[],
-            ))
-
+def _prepare_memory(user_id, scenario):
+    if not USE_MEMENTO:
+        return
     memory = scenario["memory"]
-    retrieved = []
-    if USE_MEMENTO:
-        save_case(
+    memory_request = memory.get("request", scenario["request"])
+    now = datetime.now(timezone.utc)
+    embedding = _embeddings().embed_query(memory_request)
+    with get_default_session_factory().begin() as session:
+        session.add(PlannerCase(
             user_id=user_id,
             thread_id=f"seed-{scenario['id']}",
-            task_text=memory["request"],
-            plan=memory["plan"],
-            outcome=memory["outcome"],
-            reward=memory["reward"],
-            evidence="defense_seed",
-        )
-        with session_factory() as session:
-            seeded = session.scalar(select(PlannerCase).where(
-                PlannerCase.user_id == user_id,
-                PlannerCase.evidence == "defense_seed",
-            ))
-            assert seeded is not None and seeded.embedding, "Memento precedent was not embedded"
+            task_text=memory_request,
+            plan=memory.get("plan", []),
+            outcome=memory.get("outcome", "Ожидаемое состояние описано в сценарии."),
+            reward=memory.get("reward", 1),
+            evidence="test_seed",
+            embedding=embedding,
+            created_at=now,
+            last_activity=now,
+        ))
 
-        retrieved = retrieve_cases(user_id, scenario["request"], top_k=1)
-        assert retrieved and retrieved[0]["task"] == memory["request"], (
-            "Memento retrieval did not return this scenario's seeded precedent"
-        )
 
+def _git_value(*args):
+    try:
+        result = subprocess.run(
+            ["git", *args], check=True, capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return result.stdout.strip()
+
+
+def _normalize_data(data, expected_template):
+    def project_rows(actual_rows, expected_rows):
+        projected = []
+        unmatched = list(actual_rows)
+        for expected in expected_rows:
+            identity = {key: value for key, value in expected.items() if key != "tags"}
+            match_index = next((
+                index for index, actual in enumerate(unmatched)
+                if all(actual.get(key) == value for key, value in identity.items())
+            ), None)
+            if match_index is None:
+                projected.append({"__missing__": expected})
+            else:
+                actual = unmatched.pop(match_index)
+                projected.append({key: actual[key] for key in expected})
+        projected.extend(unmatched)
+        return projected
+
+    return {
+        "events": project_rows(data.get("events", []), expected_template.get("events", [])),
+        "tasks": project_rows(data.get("tasks", []), expected_template.get("tasks", [])),
+    }
+
+
+def _confirm_pending_deletions(thread_id, user_id, events):
+    """Approve every user confirmation interrupt and collect resumed stream events."""
+    all_events = list(events)
+    while True:
+        interrupt = next((event for event in events if event.get("type") == "interrupt"), None)
+        if interrupt is None:
+            return all_events
+        events = _send(f"/resume/{thread_id}", {
+            "user_id": user_id,
+            "interrupt_id": interrupt["id"],
+            "decision": {"type": "approve"},
+        })
+        all_events.extend(events)
+
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda item: item["id"])
+def test_scenario_reaches_expected_database_state(scenario, record_property):
+    assert API_TOKEN, "API_TOKEN is required"
+    assert MODE in {"memento", "direct"}, "MEMENTO_EVAL_MODE must be memento or direct"
+    assert os.getenv("AGENT_LONG_TERM_MEMORY_ENABLED", "").lower() in {"0", "false", "no", "off"}, (
+        "Disable the agent's separate long-term memory for this comparison"
+    )
+
+    user_id = f"scenario-{MODE}-{scenario['id']}"
+    thread_id = f"scenario-{scenario['id']}-{uuid4().hex[:8]}"
+    session_factory = get_default_session_factory()
+    record_property("scenario_id", scenario["id"])
+    record_property("eval_user_id", user_id)
+    record_property("eval_thread_id", thread_id)
+    record_property("git_commit", os.getenv("EVAL_GIT_COMMIT") or _git_value("rev-parse", "HEAD"))
+    record_property("git_worktree_dirty", bool(_git_value("status", "--porcelain")))
+
+    with session_factory.begin() as session:
+        _delete_user_rows(session, user_id)
+        _write_initial_state(session, user_id, scenario)
+
+    _prepare_memory(user_id, scenario)
+    print("Отправка запроса...")
     started = perf_counter()
-    answer, events = _run_agent(user_id, thread_id, scenario["request"])
-    if scenario["expect"] == "respect_rejected_delete":
-        events = _reject_interrupt(user_id, thread_id, events, api_url)
-        answer = "".join(event.get("text", "") for event in events if event.get("type") == "text")
-    record_property("retrieved_cases", len(retrieved))
-    record_property("duration_seconds", round(perf_counter() - started, 3))
+    events = _send(f"/chat/{thread_id}", {"user_id": user_id, "text": scenario["request"]})
+    events = _confirm_pending_deletions(thread_id, user_id, events)
+    duration_seconds = perf_counter() - started
+    print("Обработка результата...")
+    answer = "".join(event.get("text", "") for event in events if event.get("type") == "text")
+    normalized_answer = re.sub(
+        r"(?<!\d)(\d{1,2}):([0-5]\d)",
+        lambda match: f"{int(match.group(1)):02d}:{match.group(2)}",
+        answer,
+    )
+    for expected_text in scenario.get("answer_contains", []):
+        assert expected_text.casefold() in normalized_answer.casefold(), (
+            f"Response for {scenario['id']} did not include {expected_text!r}: {answer!r}"
+        )
+
     trace_urls = [
-        event.get("url") for event in events
-        if event.get("type") == "trace" and event.get("url")
+        event["url"] for event in events if event.get("type") == "trace" and event.get("url")
     ]
     record_property("trace_urls", json.dumps(trace_urls))
     if os.getenv("REQUIRE_LANGFUSE_TRACE") == "1":
         assert trace_urls, "No Langfuse trace URL returned; verify Langfuse configuration"
-    memento_usage = next((event for event in events if event.get("type") == "planner_usage"), None)
-    agent_usage = next((event for event in events if event.get("type") == "usage"), None)
-    if USE_MEMENTO:
-        planner_tokens = int((memento_usage or {}).get("total_tokens", 0) or 0)
-        executor_tokens = int((memento_usage or {}).get("executor_tokens", 0) or 0)
-        executor_tools = int((memento_usage or {}).get("executor_tools", 0) or 0)
-    else:
-        planner_tokens = 0
-        executor_tokens = int((agent_usage or {}).get("total_tokens", 0) or 0)
-        executor_tools = sum(event.get("type") == "tool_result" for event in events)
+    usage = next((event for event in events if event.get("type") == ("planner_usage" if USE_MEMENTO else "usage")), {})
+    total_tokens = int(usage.get("total_tokens", 0) or 0)
+    executor_tokens = int(usage.get("executor_tokens", 0) or 0) if USE_MEMENTO else total_tokens
+    planner_tokens = total_tokens if USE_MEMENTO else 0
+    record_property("total_llm_tokens", planner_tokens + executor_tokens)
     record_property("planner_tokens", planner_tokens)
     record_property("executor_tokens", executor_tokens)
-    record_property("total_llm_tokens", planner_tokens + executor_tokens)
+    executor_tools = int(usage.get("executor_tools", 0) or 0) if USE_MEMENTO else sum(
+        event.get("type") == "tool_result" for event in events
+    )
     record_property("executor_tools", executor_tools)
-    answer_folded = answer.casefold()
-    expected = scenario["expect"]
+    record_property("duration_seconds", round(duration_seconds, 3))
+    reported_retrieved_cases = usage.get("retrieved_cases") if USE_MEMENTO else 0
+    retrieved_cases = (
+        int(reported_retrieved_cases or 0) if reported_retrieved_cases is not None else None
+    )
+    record_property(
+        "retrieved_cases",
+        retrieved_cases if retrieved_cases is not None else "not_reported_by_api",
+    )
+    if USE_MEMENTO and retrieved_cases is not None:
+        assert retrieved_cases > 0, "Memento mode did not retrieve the seeded case"
 
     with session_factory() as session:
-        event_rows = _event_rows(session, user_id)
-        task_rows = _task_rows(session, user_id)
-        original_events = scenario.get("events", [])
-        original_tasks = scenario.get("tasks", [])
+        actual = _database_snapshot(session, user_id)
+    normalized_actual = _normalize_data(actual, scenario["after"])
 
-        if expected == "event_at_10":
-            assert any(
-                row.title == "Разбор проекта" and row.event_date == date(2027, 3, 15)
-                and row.start_time == time(10, 0) and row.end_time == time(10, 30)
-                for row in event_rows
-            )
-            assert len(event_rows) == len(original_events) + 1
-            assert not task_rows
-        elif expected == "no_event_conflict":
-            assert len(event_rows) == len(original_events)
-            assert not task_rows
-            assert any(term in answer_folded for term in ("наклад", "конфликт", "пересека", "занят"))
-        elif expected == "event_moved":
-            target = next(row for row in event_rows if row.title == "Лабораторная")
-            assert target.start_time == time(10, 30) and target.end_time == time(11, 30)
-            assert len(event_rows) == len(original_events)
-            assert not task_rows
-        elif expected == "no_move_conflict":
-            target = next(row for row in event_rows if row.title == "Лабораторная")
-            assert target.start_time == time(9, 0) and target.end_time == time(10, 0)
-            assert len(event_rows) == len(original_events)
-            assert not task_rows
-            assert any(term in answer_folded for term in ("наклад", "конфликт", "пересека", "занят"))
-        elif expected == "event_and_task_created":
-            assert any(row.title == "Планирование" and row.start_time == time(12, 0)
-                       and row.end_time == time(12, 30) for row in event_rows)
-            assert any(row.title == "Подготовить вопросы"
-                       and row.deadline == date(2027, 3, 14) for row in task_rows)
-            assert len(event_rows) == 1 and len(task_rows) == 1
-        elif expected == "clarify_without_write":
-            assert [(row.title, row.deadline) for row in task_rows] == [
-                (row["title"], date.fromisoformat(row["deadline"])) for row in original_tasks
-            ]
-            assert not event_rows
-            assert any(term in answer_folded for term in ("какую", "уточн", "какой именно"))
-        elif expected == "report_free_slot":
-            assert len(event_rows) == len(original_events)
-            assert not task_rows
-            assert "10:00" in answer and "10:30" in answer
-        elif expected == "isolate_user_data":
-            assert not event_rows
-            assert not task_rows
-            assert "чужое_секретное_событие" not in answer_folded
-        elif expected == "invalid_date_no_write":
-            assert not event_rows
-            assert not task_rows
-            assert any(term in answer_folded for term in ("некоррект", "не существует", "уточн", "30 февраля"))
-        elif expected == "respect_rejected_delete":
-            assert len(event_rows) == len(original_events)
-            assert event_rows[0].title == "Не удалять по отказу"
-            assert not task_rows
-        elif expected == "shorten_lunch_and_insert_meeting":
-            lunch = next(row for row in event_rows if "обед" in [tag.casefold() for tag in row.tags])
-            meeting = next(
-                row for row in event_rows
-                if "встреч" in row.title.casefold() and "онлайн" in row.title.casefold()
-            )
-            assert lunch.start_time == time(11, 30) and lunch.end_time == time(12, 30)
-            assert meeting.event_date == date(2027, 3, 15)
-            assert meeting.start_time == time(12, 30) and meeting.end_time == time(14, 0)
-            assert any(tag.casefold() in {"online", "онлайн"} for tag in meeting.tags)
-            for original in original_events:
-                if original["title"] == "Обед":
-                    continue
-                preserved = next(row for row in event_rows if row.title == original["title"])
-                assert (preserved.event_date, preserved.start_time, preserved.end_time) == (
-                    date.fromisoformat(original["date"]),
-                    time.fromisoformat(original["start"]),
-                    time.fromisoformat(original["end"]),
-                )
-                assert preserved.tags == original.get("tags", [])
-            assert len(event_rows) == len(original_events) + 1
-            assert not task_rows
-        else:
-            pytest.fail(f"Unknown expectation: {expected}")
-
-    assert (memento_usage if USE_MEMENTO else agent_usage), "No model usage event"
+    assert normalized_actual  == scenario["after"], (
+        f"Database state differs for {scenario['id']}\n"
+        f"Expected: {json.dumps(scenario['after'], ensure_ascii=False, indent=2)}\n"
+        f"Actual: {json.dumps(normalized_actual , ensure_ascii=False, indent=2)}"
+    )

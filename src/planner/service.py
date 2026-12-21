@@ -231,7 +231,10 @@ async def _invoke_planner(messages: list[Any], user_id: str, thread_id: str, pur
         "metadata": {
             "langfuse_session_id": f"{user_id}:{thread_id}",
             "langfuse_user_id": user_id,
-            "langfuse_tags": ["memento", "planner", purpose],
+            "langfuse_tags": [
+                "memento", "planner", purpose,
+                *(["eval"] if user_id.startswith("scenario-") else []),
+            ],
         },
     }
     handler = None
@@ -466,6 +469,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                 "text": user_text, "interrupts": [], "trace_url": None,
                 "planner_tokens": used_tokens, "executor_tokens": executor_tokens,
                 "trace_urls": trace_urls, "tools": all_tools, "memory_id": memory["id"],
+                "retrieved_cases": len(cases),
             }
         tasks = data.get("plan")
         if not isinstance(tasks, list) or not tasks:
@@ -518,6 +522,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                     "request": text, "plan_id": plan_id, "plan": complete_plan,
                     "history": history, "tools": all_tools, "planner_tokens": used_tokens,
                     "executor_tokens": executor_tokens, "trace_urls": trace_urls,
+                    "retrieved_cases": len(cases),
                     "executor_thread": executor_thread,
                     "interrupt_id": result["interrupts"][0].get("id"),
                     "task_index": complete_plan.index(task),
@@ -526,6 +531,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
                 result["planner_tokens"] = used_tokens
                 result["executor_tokens"] = executor_tokens
                 result["trace_urls"] = trace_urls
+                result["retrieved_cases"] = len(cases)
                 return result
             await _delete_agent_thread(user_id, executor_thread)
         # A successful executor run is enough to finish planning. Replanning is
@@ -552,6 +558,7 @@ async def run_planner(user_id: str, thread_id: str, text: str) -> dict[str, Any]
         "trace_url": None, "planner_tokens": used_tokens,
         "executor_tokens": executor_tokens, "trace_urls": trace_urls, "tools": all_tools,
         "memory_id": memory["id"],
+        "retrieved_cases": len(cases),
     }
 
 
@@ -579,6 +586,7 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
         resumed["planner_tokens"] = state["planner_tokens"]
         resumed["executor_tokens"] = state["executor_tokens"]
         resumed["trace_urls"] = state["trace_urls"]
+        resumed["retrieved_cases"] = state.get("retrieved_cases", 0)
         resumed["tools"] = state["tools"]
         return resumed
     await _delete_agent_thread(user_id, state["executor_thread"])
@@ -610,6 +618,7 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
             result["planner_tokens"] = state["planner_tokens"]
             result["executor_tokens"] = state["executor_tokens"]
             result["trace_urls"] = state["trace_urls"]
+            result["retrieved_cases"] = state.get("retrieved_cases", 0)
             result["tools"] = state["tools"]
             return result
         await _delete_agent_thread(user_id, executor_thread)
@@ -631,8 +640,9 @@ async def resume_planner(user_id: str, thread_id: str, interrupt_id: str, decisi
         "text": user_text, "interrupts": [], "trace_url": None,
         "planner_tokens": state["planner_tokens"],
         "executor_tokens": state["executor_tokens"],
-        "trace_urls": state["trace_urls"] + planner_traces, "tools": state["tools"],
+        "trace_urls": state["trace_urls"], "tools": state["tools"],
         "memory_id": memory["id"],
+        "retrieved_cases": state.get("retrieved_cases", 0),
     }
 
 

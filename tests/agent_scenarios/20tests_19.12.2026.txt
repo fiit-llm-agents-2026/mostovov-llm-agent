@@ -1,0 +1,476 @@
+D:\Dima\3University\llm\llm-agent-F\.venv\Scripts\python.exe "C:/Program Files/JetBrains/PyCharm 2024.2.4/plugins/python-ce/helpers/pycharm/_jb_pytest_runner.py" --path D:\Dima\3University\llm\llm-agent-F\tests\memento_eval\test_live_scenarios.py 
+Testing started at 20:40 ...
+Launching pytest with arguments D:\Dima\3University\llm\llm-agent-F\tests\memento_eval\test_live_scenarios.py --no-header --no-summary -q in D:\Dima\3University\llm\llm-agent-F\tests\memento_eval
+
+============================= test session starts =============================
+collecting ... collected 20 items
+
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_gap_and_add_event] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[move_event_without_changing_others] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[do_not_create_overlapping_event] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_and_task] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[shorten_lunch_and_schedule_meeting] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_task_with_deadline] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_task_without_deadline] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[complete_named_task] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[change_task_deadline] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[list_tasks_without_changes] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_on_empty_day] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_at_workday_start] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_at_workday_end] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_adjacent_to_existing] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[rename_event_keep_time] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[add_explicit_event_tag] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[reschedule_event_to_another_day] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[reject_overlapping_reschedule] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[show_free_slots_no_mutation] 
+test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_two_tasks_and_event] 
+
+================== 1 failed, 19 passed in 414.95s (0:06:54) ===================
+PASSED [  5%]Отправка запроса...
+Обработка результата...
+PASSED [ 10%]Отправка запроса...
+Обработка результата...
+PASSED [ 15%]Отправка запроса...
+Обработка результата...
+PASSED [ 20%]Отправка запроса...
+Обработка результата...
+FAILED [ 25%]Отправка запроса...
+Обработка результата...
+
+tests\memento_eval\test_live_scenarios.py:118 (test_scenario_reaches_expected_database_state[shorten_lunch_and_schedule_meeting])
+{'events': [{'date': '2027-03-15',
+             'end': '09:30',
+             'start': '08:00',
+             'tags': ['online'],
+             'title': 'Пара: алгоритмы'},
+            {'date': '2027-03-15',
+             'end': '11:00',
+             'start': '09:30',
+             'tags': ['online'],
+             'title': 'Пара: базы данных'},
+            {'date': '2027-03-15',
+             'end': '11:30',
+             'start': '11:00',
+             'tags': ['online'],
+             'title': 'Консультация'},
+            {'date': '2027-03-15',
+             'end': '12:30',
+             'start': '11:30',
+             'tags': ['обед'],
+             'title': 'Обед'},
+            {'date': '2027-03-15',
+             'end': '14:00',
+             'start': '12:30',
+             'tags': [],
+             'title': 'Онлайн-встреча с командой'},
+            {'date': '2027-03-15',
+             'end': '15:30',
+             'start': '14:00',
+             'tags': ['online'],
+             'title': 'Пара: проектирование'},
+            {'date': '2027-03-15',
+             'end': '17:00',
+             'start': '15:30',
+             'tags': ['online'],
+             'title': 'Пара: машинное обучение'},
+            {'date': '2027-03-15',
+             'end': '19:00',
+             'start': '17:00',
+             'tags': ['online'],
+             'title': 'Практика'}],
+ 'tasks': []} != {'events': [{'date': '2027-03-15',
+             'end': '09:30',
+             'start': '08:00',
+             'tags': ['online'],
+             'title': 'Пара: алгоритмы'},
+            {'date': '2027-03-15',
+             'end': '11:00',
+             'start': '09:30',
+             'tags': ['online'],
+             'title': 'Пара: базы данных'},
+            {'date': '2027-03-15',
+             'end': '11:30',
+             'start': '11:00',
+             'tags': ['online'],
+             'title': 'Консультация'},
+            {'date': '2027-03-15',
+             'end': '12:30',
+             'start': '11:30',
+             'tags': ['обед'],
+             'title': 'Обед'},
+            {'date': '2027-03-15',
+             'end': '14:00',
+             'start': '12:30',
+             'tags': ['online'],
+             'title': 'Онлайн-встреча с командой'},
+            {'date': '2027-03-15',
+             'end': '15:30',
+             'start': '14:00',
+             'tags': ['online'],
+             'title': 'Пара: проектирование'},
+            {'date': '2027-03-15',
+             'end': '17:00',
+             'start': '15:30',
+             'tags': ['online'],
+             'title': 'Пара: машинное обучение'},
+            {'date': '2027-03-15',
+             'end': '19:00',
+             'start': '17:00',
+             'tags': ['online'],
+             'title': 'Практика'}],
+ 'tasks': []}
+
+<Click to see difference>
+
+scenario = {'after': {'events': [{'date': '2027-03-15', 'end': '09:30', 'start': '08:00', 'tags': ['online'], ...}, {'date': '202...про тег.', 'id': 1}], 'request': 'Встроить онлайн-встречу в занятый день, сохранив пары и перерыв.', 'reward': 1}, ...}
+record_property = <function record_property.<locals>.append_property at 0x00000172E47D3240>
+
+    @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda item: item["id"])
+    def test_scenario_reaches_expected_database_state(scenario, record_property):
+        assert API_TOKEN, "API_TOKEN is required"
+        assert MODE in {"memento", "direct"}, "MEMENTO_EVAL_MODE must be memento or direct"
+        assert os.getenv("AGENT_LONG_TERM_MEMORY_ENABLED", "").lower() in {"0", "false", "no", "off"}, (
+            "Disable the agent's separate long-term memory for this comparison"
+        )
+    
+        user_id = f"scenario-{MODE}-{scenario['id']}"
+        thread_id = f"scenario-{scenario['id']}-{uuid4().hex[:8]}"
+        session_factory = get_default_session_factory()
+        record_property("scenario_id", scenario["id"])
+        record_property("eval_user_id", user_id)
+        record_property("eval_thread_id", thread_id)
+        record_property("git_commit", os.getenv("EVAL_GIT_COMMIT") or _git_value("rev-parse", "HEAD"))
+        record_property("git_worktree_dirty", bool(_git_value("status", "--porcelain")))
+    
+        with session_factory.begin() as session:
+            _delete_user_rows(session, user_id)
+            _write_initial_state(session, user_id, scenario)
+    
+        _prepare_memory(user_id, scenario)
+        print("Отправка запроса...")
+        started = perf_counter()
+        events = _send(f"/chat/{thread_id}", {"user_id": user_id, "text": scenario["request"]})
+        duration_seconds = perf_counter() - started
+        print("Обработка результата...")
+        answer = "".join(event.get("text", "") for event in events if event.get("type") == "text")
+        normalized_answer = re.sub(
+            r"(?<!\d)(\d{1,2}):([0-5]\d)",
+            lambda match: f"{int(match.group(1)):02d}:{match.group(2)}",
+            answer,
+        )
+        for expected_text in scenario.get("answer_contains", []):
+            assert expected_text.casefold() in normalized_answer.casefold(), (
+                f"Response for {scenario['id']} did not include {expected_text!r}: {answer!r}"
+            )
+    
+        trace_urls = [
+            event["url"] for event in events if event.get("type") == "trace" and event.get("url")
+        ]
+        record_property("trace_urls", json.dumps(trace_urls))
+        if os.getenv("REQUIRE_LANGFUSE_TRACE") == "1":
+            assert trace_urls, "No Langfuse trace URL returned; verify Langfuse configuration"
+        usage = next((event for event in events if event.get("type") == ("planner_usage" if USE_MEMENTO else "usage")), {})
+        total_tokens = int(usage.get("total_tokens", 0) or 0)
+        executor_tokens = int(usage.get("executor_tokens", 0) or 0) if USE_MEMENTO else total_tokens
+        planner_tokens = total_tokens if USE_MEMENTO else 0
+        record_property("total_llm_tokens", planner_tokens + executor_tokens)
+        record_property("planner_tokens", planner_tokens)
+        record_property("executor_tokens", executor_tokens)
+        executor_tools = int(usage.get("executor_tools", 0) or 0) if USE_MEMENTO else sum(
+            event.get("type") == "tool_result" for event in events
+        )
+        record_property("executor_tools", executor_tools)
+        record_property("duration_seconds", round(duration_seconds, 3))
+        reported_retrieved_cases = usage.get("retrieved_cases") if USE_MEMENTO else 0
+        retrieved_cases = (
+            int(reported_retrieved_cases or 0) if reported_retrieved_cases is not None else None
+        )
+        record_property(
+            "retrieved_cases",
+            retrieved_cases if retrieved_cases is not None else "not_reported_by_api",
+        )
+        if USE_MEMENTO and retrieved_cases is not None:
+            assert retrieved_cases > 0, "Memento mode did not retrieve the seeded case"
+    
+        with session_factory() as session:
+            actual = _database_snapshot(session, user_id)
+>       assert actual == scenario["after"], (
+            f"Database state differs for {scenario['id']}\n"
+            f"Expected: {json.dumps(scenario['after'], ensure_ascii=False, indent=2)}\n"
+            f"Actual: {json.dumps(actual, ensure_ascii=False, indent=2)}"
+        )
+E       AssertionError: Database state differs for shorten_lunch_and_schedule_meeting
+E         Expected: {
+E           "events": [
+E             {
+E               "date": "2027-03-15",
+E               "start": "08:00",
+E               "end": "09:30",
+E               "title": "Пара: алгоритмы",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "09:30",
+E               "end": "11:00",
+E               "title": "Пара: базы данных",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "11:00",
+E               "end": "11:30",
+E               "title": "Консультация",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "11:30",
+E               "end": "12:30",
+E               "title": "Обед",
+E               "tags": [
+E                 "обед"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "12:30",
+E               "end": "14:00",
+E               "title": "Онлайн-встреча с командой",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "14:00",
+E               "end": "15:30",
+E               "title": "Пара: проектирование",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "15:30",
+E               "end": "17:00",
+E               "title": "Пара: машинное обучение",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "17:00",
+E               "end": "19:00",
+E               "title": "Практика",
+E               "tags": [
+E                 "online"
+E               ]
+E             }
+E           ],
+E           "tasks": []
+E         }
+E         Actual: {
+E           "events": [
+E             {
+E               "date": "2027-03-15",
+E               "start": "08:00",
+E               "end": "09:30",
+E               "title": "Пара: алгоритмы",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "09:30",
+E               "end": "11:00",
+E               "title": "Пара: базы данных",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "11:00",
+E               "end": "11:30",
+E               "title": "Консультация",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "11:30",
+E               "end": "12:30",
+E               "title": "Обед",
+E               "tags": [
+E                 "обед"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "12:30",
+E               "end": "14:00",
+E               "title": "Онлайн-встреча с командой",
+E               "tags": []
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "14:00",
+E               "end": "15:30",
+E               "title": "Пара: проектирование",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "15:30",
+E               "end": "17:00",
+E               "title": "Пара: машинное обучение",
+E               "tags": [
+E                 "online"
+E               ]
+E             },
+E             {
+E               "date": "2027-03-15",
+E               "start": "17:00",
+E               "end": "19:00",
+E               "title": "Практика",
+E               "tags": [
+E                 "online"
+E               ]
+E             }
+E           ],
+E           "tasks": []
+E         }
+E       assert {'events': [{'date': '2027-03-15', 'start': '08:00', 'end': '09:30', 'title': 'Пара: алгоритмы', 'tags': ['online']}, {'date': '2027-03-15', 'start': '09:30', 'end': '11:00', 'title': 'Пара: базы данных', 'tags': ['online']}, {'date': '2027-03-15', 'start': '11:00', 'end': '11:30', 'title': 'Консультация', 'tags': ['online']}, {'date': '2027-03-15', 'start': '11:30', 'end': '12:30', 'title': 'Обед', 'tags': ['обед']}, {'date': '2027-03-15', 'start': '12:30', 'end': '14:00', 'title': 'Онлайн-встреча с командой', 'tags': []}, {'date': '2027-03-15', 'start': '14:00', 'end': '15:30', 'title': 'Пара: проектирование', 'tags': ['online']}, {'date': '2027-03-15', 'start': '15:30', 'end': '17:00', 'title': 'Пара: машинное обучение', 'tags': ['online']}, {'date': '2027-03-15', 'start': '17:00', 'end': '19:00', 'title': 'Практика', 'tags': ['online']}], 'tasks': []} == {'events': [{'date': '2027-03-15', 'start': '08:00', 'end': '09:30', 'title': 'Пара: алгоритмы', 'tags': ['online']}, {'date': '2027-03-15', 'start': '09:30', 'end': '11:00', 'title': 'Пара: базы данных', 'tags': ['online']}, {'date': '2027-03-15', 'start': '11:00', 'end': '11:30', 'title': 'Консультация', 'tags': ['online']}, {'date': '2027-03-15', 'start': '11:30', 'end': '12:30', 'title': 'Обед', 'tags': ['обед']}, {'date': '2027-03-15', 'start': '12:30', 'end': '14:00', 'title': 'Онлайн-встреча с командой', 'tags': ['online']}, {'date': '2027-03-15', 'start': '14:00', 'end': '15:30', 'title': 'Пара: проектирование', 'tags': ['online']}, {'date': '2027-03-15', 'start': '15:30', 'end': '17:00', 'title': 'Пара: машинное обучение', 'tags': ['online']}, {'date': '2027-03-15', 'start': '17:00', 'end': '19:00', 'title': 'Практика', 'tags': ['online']}], 'tasks': []}
+E         
+E         Common items:
+E         {'tasks': []}
+E         Differing items:
+E         {'events': [{'date': '2027-03-15', 'end': '09:30', 'start': '08:00', 'tags': ['online'], ...}, {'date': '2027-03-15', ...t': '12:30', 'tags': [], ...}, {'date': '2027-03-15', 'end': '15:30', 'start': '14:00', 'tags': ['online'], ...}, ...]} != {'events': [{'date': '2027-03-15', 'end': '09:30', 'start': '08:00', 'tags': ['online'], ...}, {'date': '2027-03-15', ...30', 'tags': ['online'], ...}, {'date': '2027-03-15', 'end': '15:30', 'start': '14:00', 'tags': ['online'], ...}, ...]}
+E         
+E         Full diff:
+E           {
+E               'events': [
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '09:30',
+E                       'start': '08:00',
+E                       'tags': [
+E                           'online',
+E                       ],
+E                       'title': 'Пара: алгоритмы',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '11:00',
+E                       'start': '09:30',
+E                       'tags': [
+E                           'online',
+E                       ],
+E                       'title': 'Пара: базы данных',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '11:30',
+E                       'start': '11:00',
+E                       'tags': [
+E                           'online',
+E                       ],
+E                       'title': 'Консультация',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '12:30',
+E                       'start': '11:30',
+E                       'tags': [
+E                           'обед',
+E                       ],
+E                       'title': 'Обед',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '14:00',
+E                       'start': '12:30',
+E         -             'tags': [
+E         +             'tags': [],
+E         ?                      ++
+E         -                 'online',
+E         -             ],
+E                       'title': 'Онлайн-встреча с командой',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '15:30',
+E                       'start': '14:00',
+E                       'tags': [
+E                           'online',
+E                       ],
+E                       'title': 'Пара: проектирование',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '17:00',
+E                       'start': '15:30',
+E                       'tags': [
+E                           'online',
+E                       ],
+E                       'title': 'Пара: машинное обучение',
+E                   },
+E                   {
+E                       'date': '2027-03-15',
+E                       'end': '19:00',
+E                       'start': '17:00',
+E                       'tags': [
+E                           'online',
+E                       ],
+E                       'title': 'Практика',
+E                   },
+E               ],
+E               'tasks': [],
+E           }
+
+test_live_scenarios.py:188: AssertionError
+PASSED [ 30%]Отправка запроса...
+Обработка результата...
+PASSED [ 35%]Отправка запроса...
+Обработка результата...
+PASSED [ 40%]Отправка запроса...
+Обработка результата...
+PASSED [ 45%]Отправка запроса...
+Обработка результата...
+PASSED [ 50%]Отправка запроса...
+Обработка результата...
+PASSED [ 55%]Отправка запроса...
+Обработка результата...
+PASSED [ 60%]Отправка запроса...
+Обработка результата...
+PASSED [ 65%]Отправка запроса...
+Обработка результата...
+PASSED [ 70%]Отправка запроса...
+Обработка результата...
+PASSED [ 75%]Отправка запроса...
+Обработка результата...
+PASSED [ 80%]Отправка запроса...
+Обработка результата...
+PASSED [ 85%]Отправка запроса...
+Обработка результата...
+PASSED [ 90%]Отправка запроса...
+Обработка результата...
+PASSED [ 95%]Отправка запроса...
+Обработка результата...
+PASSED [100%]Отправка запроса...
+Обработка результата...
+
+Process finished with exit code 1

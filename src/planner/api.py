@@ -174,6 +174,7 @@ async def _stream(thread_id: str, body: ChatRequest, resume: ResumeRequest | Non
                 "planner_usage", total_tokens=result.get("planner_tokens", 0),
                 executor_tokens=result.get("executor_tokens", 0),
                 executor_tools=len(result.get("tools", [])),
+                retrieved_cases=result.get("retrieved_cases", 0),
             )
             for trace_url in result.get("trace_urls", []):
                 yield _event("trace", url=trace_url)
