@@ -118,27 +118,58 @@ def _git_value(*args):
 
 
 def _normalize_data(data, expected_template):
-    def project_rows(actual_rows, expected_rows):
-        projected = []
-        unmatched = list(actual_rows)
-        for expected in expected_rows:
-            identity = {key: value for key, value in expected.items() if key != "tags"}
-            match_index = next((
-                index for index, actual in enumerate(unmatched)
-                if all(actual.get(key) == value for key, value in identity.items())
+    def normalize_rows(actual_rows, expected_rows):
+        normalized = []
+        for actual in actual_rows:
+            expected_match = next((
+                expected for expected in expected_rows
+                if all(
+                    key == "tags" or actual.get(key) == value
+                    for key, value in expected.items()
+                )
             ), None)
-            if match_index is None:
-                projected.append({"__missing__": expected})
-            else:
-                actual = unmatched.pop(match_index)
-                projected.append({key: actual[key] for key in expected})
-        projected.extend(unmatched)
-        return projected
+            row = actual.copy()
+            if expected_match is not None and "tags" not in expected_match:
+                row.pop("tags", None)
+            normalized.append(row)
+        return normalized
 
     return {
-        "events": project_rows(data.get("events", []), expected_template.get("events", [])),
-        "tasks": project_rows(data.get("tasks", []), expected_template.get("tasks", [])),
+        "events": normalize_rows(data.get("events", []), expected_template.get("events", [])),
+        "tasks": normalize_rows(data.get("tasks", []), expected_template.get("tasks", [])),
     }
+
+
+def _state_differences(expected, actual, path=""):
+    differences = []
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        for key in sorted(expected.keys() | actual.keys()):
+            child_path = f"{path}.{key}" if path else key
+            if key not in expected:
+                differences.append(f"{child_path}: unexpected {actual[key]!r}")
+            elif key not in actual:
+                differences.append(f"{child_path}: missing (expected {expected[key]!r})")
+            else:
+                differences.extend(_state_differences(expected[key], actual[key], child_path))
+    elif isinstance(expected, list) and isinstance(actual, list):
+        unmatched = list(actual)
+        missing = []
+        for expected_item in expected:
+            match_index = next((
+                index for index, actual_item in enumerate(unmatched)
+                if actual_item == expected_item
+            ), None)
+            if match_index is None:
+                missing.append(expected_item)
+            else:
+                unmatched.pop(match_index)
+        for row in missing:
+            differences.append(f"{path}: missing row {row!r}")
+        for row in unmatched:
+            differences.append(f"{path}: unexpected row {row!r}")
+    elif expected != actual:
+        differences.append(f"{path}: expected {expected!r}, got {actual!r}")
+    return differences
 
 
 def _confirm_pending_deletions(thread_id, user_id, events):
@@ -226,9 +257,12 @@ def test_scenario_reaches_expected_database_state(scenario, record_property):
     with session_factory() as session:
         actual = _database_snapshot(session, user_id)
     normalized_actual = _normalize_data(actual, scenario["after"])
-
-    assert normalized_actual  == scenario["after"], (
-        f"Database state differs for {scenario['id']}\n"
-        f"Expected: {json.dumps(scenario['after'], ensure_ascii=False, indent=2)}\n"
-        f"Actual: {json.dumps(normalized_actual , ensure_ascii=False, indent=2)}"
+    expected_state = {
+        "events": scenario["after"].get("events", []),
+        "tasks": scenario["after"].get("tasks", []),
+    }
+    differences = _state_differences(expected_state, normalized_actual)
+    assert not differences, (
+        f"Database state differs for {scenario['id']}:\n- " + "\n- ".join(differences[:20])
+        + (f"\n... and {len(differences) - 20} more differences" if len(differences) > 20 else "")
     )
