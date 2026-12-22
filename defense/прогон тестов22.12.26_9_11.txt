@@ -1,0 +1,339 @@
+PS D:\Dima\3University\llm\llm-agent-F> python -m uv run pytest tests/memento_eval/test_live_scenarios.py -v -rA --junitxml=defense/results_memento.xml
+=============================================================================== test session starts =============================================================================== 
+platform win32 -- Python 3.12.10, pytest-8.4.2, pluggy-1.7.0 -- D:\Dima\3University\llm\llm-agent-F\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\Dima\3University\llm\llm-agent-F
+configfile: pytest.ini
+plugins: anyio-4.16.0, langsmith-0.15.0
+collected 22 items                                                                                                                                                                  
+
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_first_available_slot_after_9am] FAILED                                         [  4%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[replace_old_task_with_new] PASSED                                                   [  9%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[schedule_event_n_days_from_now] PASSED                                              [ 13%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[complex_rearrangement_of_day] PASSED                                                [ 18%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_slot_and_schedule] FAILED                                                      [ 22%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_gap_and_add_event] PASSED                                                      [ 27%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[move_event_without_changing_others] PASSED                                          [ 31%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[do_not_create_overlapping_event] PASSED                                             [ 36%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_and_task] PASSED                                                       [ 40%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[shorten_lunch_and_schedule_meeting] PASSED                                          [ 45%] 
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_task_with_deadline] PASSED                                                   [ 50%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[complete_named_task] PASSED                                                         [ 54%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[change_task_deadline] PASSED                                                        [ 59%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[list_tasks_without_changes] PASSED                                                  [ 63%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_on_not_exist_day] PASSED                                               [ 68%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_at_workday_start] PASSED                                               [ 72%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[rename_event_keep_time] PASSED                                                      [ 77%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[add_explicit_event_tag] PASSED                                                      [ 81%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[reschedule_event_to_another_day] PASSED                                             [ 86%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[reject_overlapping_reschedule] PASSED                                               [ 90%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[show_free_slots_no_mutation] PASSED                                                 [ 95%]
+tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_two_tasks_and_event] PASSED                                                  [100%]
+
+==================================================================================== FAILURES ===================================================================================== 
+_______________________________________________ test_scenario_reaches_expected_database_state[find_first_available_slot_after_9am] ________________________________________________ 
+
+scenario = {'after': {'events': [{'date': '2027-03-17', 'end': '10:00', 'start': '09:00', 'title': 'Занято'}, {'date': '2027-03-1...по времени начала.', 'id': 1}], 'request': 'Поиск первого свободного слота после занятого времени.', 'reward': 1}, ...}
+record_property = <function record_property.<locals>.append_property at 0x000001C6FFF51BC0>
+
+    @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda item: item["id"])
+    def test_scenario_reaches_expected_database_state(scenario, record_property):
+        assert API_TOKEN, "API_TOKEN is required"
+        assert MODE in {"memento", "direct"}, "MEMENTO_EVAL_MODE must be memento or direct"
+        assert os.getenv("AGENT_LONG_TERM_MEMORY_ENABLED", "").lower() in {"0", "false", "no", "off"}, (
+            "Disable the agent's separate long-term memory for this comparison"
+        )
+
+        user_id = f"scenario-{MODE}-{scenario['id']}"
+        thread_id = f"scenario-{scenario['id']}-{uuid4().hex[:8]}"
+        session_factory = get_default_session_factory()
+        record_property("scenario_id", scenario["id"])
+        record_property("eval_user_id", user_id)
+        record_property("eval_thread_id", thread_id)
+        record_property("git_commit", os.getenv("EVAL_GIT_COMMIT") or _git_value("rev-parse", "HEAD"))
+        record_property("git_worktree_dirty", bool(_git_value("status", "--porcelain")))
+
+        with session_factory.begin() as session:
+            _delete_user_rows(session, user_id)
+            _write_initial_state(session, user_id, scenario)
+
+        _prepare_memory(user_id, scenario)
+        print("Отправка запроса...")
+        started = perf_counter()
+        events = _send(f"/chat/{thread_id}", {"user_id": user_id, "text": scenario["request"]})
+        events = _confirm_pending_deletions(thread_id, user_id, events)
+        duration_seconds = perf_counter() - started
+        print("Обработка результата...")
+        answer = "".join(event.get("text", "") for event in events if event.get("type") == "text")
+        normalized_answer = re.sub(
+            r"(?<!\d)(\d{1,2}):([0-5]\d)",
+            lambda match: f"{int(match.group(1)):02d}:{match.group(2)}",
+            answer,
+        )
+        for expected_text in scenario.get("answer_contains", []):
+            assert expected_text.casefold() in normalized_answer.casefold(), (
+                f"Response for {scenario['id']} did not include {expected_text!r}: {answer!r}"
+            )
+
+        trace_urls = [
+            event["url"] for event in events if event.get("type") == "trace" and event.get("url")
+        ]
+        record_property("trace_urls", json.dumps(trace_urls))
+        if os.getenv("REQUIRE_LANGFUSE_TRACE") == "1":
+            assert trace_urls, "No Langfuse trace URL returned; verify Langfuse configuration"
+        usage = next((event for event in events if event.get("type") == ("planner_usage" if USE_MEMENTO else "usage")), {})
+        total_tokens = int(usage.get("total_tokens", 0) or 0)
+        executor_tokens = int(usage.get("executor_tokens", 0) or 0) if USE_MEMENTO else total_tokens
+        planner_tokens = total_tokens if USE_MEMENTO else 0
+        record_property("total_llm_tokens", planner_tokens + executor_tokens)
+        record_property("planner_tokens", planner_tokens)
+        record_property("executor_tokens", executor_tokens)
+        executor_tools = int(usage.get("executor_tools", 0) or 0) if USE_MEMENTO else sum(
+            event.get("type") == "tool_result" for event in events
+        )
+        record_property("executor_tools", executor_tools)
+        record_property("duration_seconds", round(duration_seconds, 3))
+        reported_retrieved_cases = usage.get("retrieved_cases") if USE_MEMENTO else 0
+        retrieved_cases = (
+            int(reported_retrieved_cases or 0) if reported_retrieved_cases is not None else None
+        )
+        record_property(
+            "retrieved_cases",
+            retrieved_cases if retrieved_cases is not None else "not_reported_by_api",
+        )
+        if USE_MEMENTO and retrieved_cases is not None:
+            assert retrieved_cases > 0, "Memento mode did not retrieve the seeded case"
+
+        with session_factory() as session:
+            actual = _database_snapshot(session, user_id)
+        normalized_actual = _normalize_data(actual, scenario["after"])
+        expected_state = {
+            "events": scenario["after"].get("events", []),
+            "tasks": scenario["after"].get("tasks", []),
+        }
+        differences = _state_differences(expected_state, normalized_actual)
+>       assert not differences, (
+            f"Database state differs for {scenario['id']}:\n- " + "\n- ".join(differences[:20])
+            + (f"\n... and {len(differences) - 20} more differences" if len(differences) > 20 else "")
+        )
+E       AssertionError: Database state differs for find_first_available_slot_after_9am:
+E         - events: missing row {'date': '2027-03-17', 'start': '10:00', 'end': '11:00', 'title': 'Встреча'}
+E         - events: unexpected row {'date': '2027-03-17', 'start': '10:00', 'end': '11:17', 'title': 'Встреча', 'tags': []}
+E       assert not ["events: missing row {'date': '2027-03-17', 'start': '10:00', 'end': '11:00', 'title': 'Встреча'}", "events: unexpected row {'date': '2027-03-17', 'start': '10:00', 'end': '11:17', 'title': 'Встреча', 'tags': []}"]
+
+tests\memento_eval\test_live_scenarios.py:265: AssertionError
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+______________________________________________________ test_scenario_reaches_expected_database_state[find_slot_and_schedule] ______________________________________________________ 
+
+scenario = {'after': {'events': [{'date': '2027-03-28', 'end': '11:00', 'start': '10:00', 'title': 'Занято'}, {'date': '2027-03-2...lots для поиска окна.', 'id': 1}, {'description': 'Выбрать первый свободный слот и добавить событие.', 'id': 2}]}, ...}
+record_property = <function record_property.<locals>.append_property at 0x000001C690717240>
+
+    @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda item: item["id"])
+    def test_scenario_reaches_expected_database_state(scenario, record_property):
+        assert API_TOKEN, "API_TOKEN is required"
+        assert MODE in {"memento", "direct"}, "MEMENTO_EVAL_MODE must be memento or direct"
+        assert os.getenv("AGENT_LONG_TERM_MEMORY_ENABLED", "").lower() in {"0", "false", "no", "off"}, (
+            "Disable the agent's separate long-term memory for this comparison"
+        )
+
+        user_id = f"scenario-{MODE}-{scenario['id']}"
+        thread_id = f"scenario-{scenario['id']}-{uuid4().hex[:8]}"
+        session_factory = get_default_session_factory()
+        record_property("scenario_id", scenario["id"])
+        record_property("eval_user_id", user_id)
+        record_property("eval_thread_id", thread_id)
+        record_property("git_commit", os.getenv("EVAL_GIT_COMMIT") or _git_value("rev-parse", "HEAD"))
+        record_property("git_worktree_dirty", bool(_git_value("status", "--porcelain")))
+
+        with session_factory.begin() as session:
+            _delete_user_rows(session, user_id)
+            _write_initial_state(session, user_id, scenario)
+
+        _prepare_memory(user_id, scenario)
+        print("Отправка запроса...")
+        started = perf_counter()
+        events = _send(f"/chat/{thread_id}", {"user_id": user_id, "text": scenario["request"]})
+        events = _confirm_pending_deletions(thread_id, user_id, events)
+        duration_seconds = perf_counter() - started
+        print("Обработка результата...")
+        answer = "".join(event.get("text", "") for event in events if event.get("type") == "text")
+        normalized_answer = re.sub(
+            r"(?<!\d)(\d{1,2}):([0-5]\d)",
+            lambda match: f"{int(match.group(1)):02d}:{match.group(2)}",
+            answer,
+        )
+        for expected_text in scenario.get("answer_contains", []):
+            assert expected_text.casefold() in normalized_answer.casefold(), (
+                f"Response for {scenario['id']} did not include {expected_text!r}: {answer!r}"
+            )
+
+        trace_urls = [
+            event["url"] for event in events if event.get("type") == "trace" and event.get("url")
+        ]
+        record_property("trace_urls", json.dumps(trace_urls))
+        if os.getenv("REQUIRE_LANGFUSE_TRACE") == "1":
+            assert trace_urls, "No Langfuse trace URL returned; verify Langfuse configuration"
+        usage = next((event for event in events if event.get("type") == ("planner_usage" if USE_MEMENTO else "usage")), {})
+        total_tokens = int(usage.get("total_tokens", 0) or 0)
+        executor_tokens = int(usage.get("executor_tokens", 0) or 0) if USE_MEMENTO else total_tokens
+        planner_tokens = total_tokens if USE_MEMENTO else 0
+        record_property("total_llm_tokens", planner_tokens + executor_tokens)
+        record_property("planner_tokens", planner_tokens)
+        record_property("executor_tokens", executor_tokens)
+        executor_tools = int(usage.get("executor_tools", 0) or 0) if USE_MEMENTO else sum(
+            event.get("type") == "tool_result" for event in events
+        )
+        record_property("executor_tools", executor_tools)
+        record_property("duration_seconds", round(duration_seconds, 3))
+        reported_retrieved_cases = usage.get("retrieved_cases") if USE_MEMENTO else 0
+        retrieved_cases = (
+            int(reported_retrieved_cases or 0) if reported_retrieved_cases is not None else None
+        )
+        record_property(
+            "retrieved_cases",
+            retrieved_cases if retrieved_cases is not None else "not_reported_by_api",
+        )
+        if USE_MEMENTO and retrieved_cases is not None:
+            assert retrieved_cases > 0, "Memento mode did not retrieve the seeded case"
+
+        with session_factory() as session:
+            actual = _database_snapshot(session, user_id)
+        normalized_actual = _normalize_data(actual, scenario["after"])
+        expected_state = {
+            "events": scenario["after"].get("events", []),
+            "tasks": scenario["after"].get("tasks", []),
+        }
+        differences = _state_differences(expected_state, normalized_actual)
+>       assert not differences, (
+            f"Database state differs for {scenario['id']}:\n- " + "\n- ".join(differences[:20])
+            + (f"\n... and {len(differences) - 20} more differences" if len(differences) > 20 else "")
+        )
+E       AssertionError: Database state differs for find_slot_and_schedule:
+E         - events: missing row {'date': '2027-03-28', 'start': '11:00', 'end': '12:00', 'title': 'Встреча'}
+E         - events: unexpected row {'date': '2027-03-28', 'start': '08:00', 'end': '09:00', 'title': 'Встреча', 'tags': []}
+E       assert not ["events: missing row {'date': '2027-03-28', 'start': '11:00', 'end': '12:00', 'title': 'Встреча'}", "events: unexpected row {'date': '2027-03-28', 'start': '08:00', 'end': '09:00', 'title': 'Встреча', 'tags': []}"]
+
+tests\memento_eval\test_live_scenarios.py:265: AssertionError
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+================================================================================ warnings summary ================================================================================= 
+tests/memento_eval/test_live_scenarios.py: 22 warnings
+  tests\memento_eval\test_live_scenarios.py:189: PytestWarning: record_property is incompatible with junit_family 'xunit2' (use 'legacy' or 'xunit1')
+    @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda item: item["id"])
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===================================================================================== PASSES ====================================================================================== 
+____________________________________________________ test_scenario_reaches_expected_database_state[replace_old_task_with_new] _____________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+__________________________________________________ test_scenario_reaches_expected_database_state[schedule_event_n_days_from_now] __________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+___________________________________________________ test_scenario_reaches_expected_database_state[complex_rearrangement_of_day] ___________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+______________________________________________________ test_scenario_reaches_expected_database_state[find_gap_and_add_event] ______________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+________________________________________________ test_scenario_reaches_expected_database_state[move_event_without_changing_others] ________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+_________________________________________________ test_scenario_reaches_expected_database_state[do_not_create_overlapping_event] __________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+______________________________________________________ test_scenario_reaches_expected_database_state[create_event_and_task] _______________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+________________________________________________ test_scenario_reaches_expected_database_state[shorten_lunch_and_schedule_meeting] ________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+____________________________________________________ test_scenario_reaches_expected_database_state[create_task_with_deadline] _____________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+_______________________________________________________ test_scenario_reaches_expected_database_state[complete_named_task] ________________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+_______________________________________________________ test_scenario_reaches_expected_database_state[change_task_deadline] _______________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+____________________________________________________ test_scenario_reaches_expected_database_state[list_tasks_without_changes] ____________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+__________________________________________________ test_scenario_reaches_expected_database_state[create_event_on_not_exist_day] ___________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+__________________________________________________ test_scenario_reaches_expected_database_state[create_event_at_workday_start] ___________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+______________________________________________________ test_scenario_reaches_expected_database_state[rename_event_keep_time] ______________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+______________________________________________________ test_scenario_reaches_expected_database_state[add_explicit_event_tag] ______________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+_________________________________________________ test_scenario_reaches_expected_database_state[reschedule_event_to_another_day] __________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+__________________________________________________ test_scenario_reaches_expected_database_state[reject_overlapping_reschedule] ___________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+___________________________________________________ test_scenario_reaches_expected_database_state[show_free_slots_no_mutation] ____________________________________________________ 
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+____________________________________________________ test_scenario_reaches_expected_database_state[create_two_tasks_and_event] ____________________________________________________
+------------------------------------------------------------------------------ Captured stdout call ------------------------------------------------------------------------------- 
+Отправка запроса...
+Обработка результата...
+----------------------------------------------- generated xml file: D:\Dima\3University\llm\llm-agent-F\defense\results_memento.xml ----------------------------------------------- 
+============================================================================= short test summary info ============================================================================= 
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[replace_old_task_with_new]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[schedule_event_n_days_from_now]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[complex_rearrangement_of_day]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_gap_and_add_event]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[move_event_without_changing_others]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[do_not_create_overlapping_event]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_and_task]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[shorten_lunch_and_schedule_meeting]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_task_with_deadline]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[complete_named_task]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[change_task_deadline]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[list_tasks_without_changes]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_on_not_exist_day]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_at_workday_start]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[rename_event_keep_time]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[add_explicit_event_tag]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[reschedule_event_to_another_day]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[reject_overlapping_reschedule]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[show_free_slots_no_mutation]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_two_tasks_and_event]
+FAILED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_first_available_slot_after_9am] - AssertionError: Database state differs for find_first_available_slot_after_9am:
+FAILED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_slot_and_schedule] - AssertionError: Database state differs for find_slot_and_schedule:
+============================================================== 2 failed, 20 passed, 22 warnings in 420.95s (0:07:00) ============================================================== 
+PS D:\Dima\3University\llm\llm-agent-F>
+
+
+
+
+

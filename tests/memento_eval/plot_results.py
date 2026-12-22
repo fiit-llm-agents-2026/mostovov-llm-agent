@@ -1,5 +1,3 @@
-"""Plot the paired Memento-versus-direct-agent JUnit reports."""
-
 import csv
 import math
 import re
