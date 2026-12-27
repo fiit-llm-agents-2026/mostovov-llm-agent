@@ -1,31 +1,24 @@
 import logging
-import math
-import os
 import re
 from datetime import datetime, timezone
 from typing import Any
 
-from langchain_openai import OpenAIEmbeddings
+from fastembed import TextEmbedding
 from sqlalchemy import or_, select, update
 
 from src.database.session import get_default_session_factory, session_scope
 from src.planner.models import PlannerCase, PlannerRun
 
 logger = logging.getLogger("app.planner.repository")
-_EMBEDDINGS = None
+_EMBEDDINGS: TextEmbedding | None = None
 
 
 def _embeddings():
-    """Создаёт и возвращает общий клиент для получения текстовых embeddings."""
+    """Загружает локальную мультиязычную модель для создания векторов текста."""
     global _EMBEDDINGS
     if _EMBEDDINGS is None:
-        _EMBEDDINGS = OpenAIEmbeddings(
-            model=os.getenv("EMBEDDING_MODEL", "openai/text-embedding-3-small"),
-            api_key=os.environ["LLM_API_KEY"],
-            base_url=os.environ["LLM_BASE_URL"],
-            check_embedding_ctx_length=False,
-            request_timeout=60,
-            max_retries=2,
+        _EMBEDDINGS = TextEmbedding(
+            model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
         )
     return _EMBEDDINGS
 
@@ -35,8 +28,8 @@ def _cosine(left: list[float], right: list[float]) -> float:
     if len(left) != len(right):
         return 0.0
     dot = sum(a * b for a, b in zip(left, right))
-    norm_left = math.sqrt(sum(a * a for a in left))
-    norm_right = math.sqrt(sum(b * b for b in right))
+    norm_left = sum(a * a for a in left) ** 0.5
+    norm_right = sum(b * b for b in right) ** 0.5
     return dot / (norm_left * norm_right) if norm_left and norm_right else 0.0
 
 
@@ -50,15 +43,28 @@ def get_similar_cases(user_id: str, task_text: str, top_k: int = 5) -> list[dict
             )
         ).all()
         candidates = [
-            (row.task_text, row.plan, row.outcome, row.reward, row.embedding) for row in rows
+            (row.id, row.task_text, row.plan, row.outcome, row.reward, row.embedding)
+            for row in rows
         ]
-    if not candidates or not any(embedding for *_, embedding in candidates):
+    if not candidates:
         return []
 
-    query_vector = _embeddings().embed_query(task_text)
+    encoder = _embeddings()
+    stale = [row for row in candidates if not row[5] or len(row[5]) != 384]
+    if stale:
+        vectors = [vector.tolist() for vector in encoder.embed([row[1] for row in stale])]
+        with session_scope(get_default_session_factory()) as session:
+            for row, vector in zip(stale, vectors):
+                session.execute(
+                    update(PlannerCase).where(PlannerCase.id == row[0]).values(embedding=vector)
+                )
+        replacements = {row[0]: vector for row, vector in zip(stale, vectors)}
+        candidates = [(*row[:5], replacements.get(row[0], row[5])) for row in candidates]
+
+    query_vector = next(encoder.embed([task_text])).tolist()
     scored = [
         (_cosine(query_vector, embedding), task, plan, outcome, reward)
-        for task, plan, outcome, reward, embedding in candidates
+        for _, task, plan, outcome, reward, embedding in candidates
         if embedding
     ]
     scored.sort(key=lambda pair: pair[0], reverse=True)

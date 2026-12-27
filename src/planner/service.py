@@ -520,7 +520,7 @@ async def resolve_memory_choice(user_id: str, memory_id: str, save: bool) -> boo
             except Exception:
                 logger.exception("Could not summarize user-approved Memento case; using executor answer")
         try:
-            vector = await asyncio.to_thread(_embeddings().embed_query, draft["task_text"])
+            vector = await asyncio.to_thread(lambda: next(_embeddings().embed([draft["task_text"]])).tolist())
         except Exception:
             logger.exception("Could not embed user-approved Memento case; saving without vector")
 

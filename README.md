@@ -88,7 +88,7 @@ uv run python check_env.py
 ## Запуск Telegram-бота с моменто и langfuse
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.agent.yml -f docker-compose.override.yml --profile planner --profile logs up -d
+docker compose -f docker-compose.yml -f docker-compose.agent.yml -f docker-compose.override.yml --profile planner --profile logs up -d --build
 ```
 
 ## Запуск агента и Telegram отдельно
