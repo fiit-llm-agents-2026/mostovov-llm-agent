@@ -8,6 +8,7 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.agent.model_config import chat_model
+from src.observability.costs import calculate_messages_cost_rub, load_token_rates
 from src.planner.executor import agent_request, delete_agent_thread
 from src.planner.repository import (
     _embeddings,
@@ -130,7 +131,21 @@ async def _invoke_planner(messages: list[Any], user_id: str, thread_id: str, pur
     if trace_id:
         from langfuse import get_client
 
-        trace_urls.append(get_client().get_trace_url(trace_id=trace_id))
+        client = get_client()
+        try:
+            cost_rub = calculate_messages_cost_rub([response], load_token_rates())
+            if cost_rub is not None:
+                client.create_score(
+                    name="provider_cost_rub",
+                    value=cost_rub,
+                    trace_id=trace_id,
+                    data_type="NUMERIC",
+                    comment="DeepSeek estimate from configured RUB per-million-token rates",
+                    metadata={"currency": "RUB", "provider": "DeepSeek"},
+                )
+        except Exception:
+            logger.exception("Could not attach planner provider cost to Langfuse trace=%s", trace_id)
+        trace_urls.append(client.get_trace_url(trace_id=trace_id))
     return response, trace_urls
 
 
