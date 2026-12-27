@@ -103,11 +103,13 @@ async def _idle_case_sweeper(idle_seconds: int) -> None:
 
 @app.get("/health")
 async def health() -> dict[str, str]:
+    """Проверяет доступность Planner API и сообщает адрес executor API."""
     return {"status": "ok", "executor": os.getenv("AGENT_API_URL", "http://agent-api:8000")}
 
 
 @app.get("/state/{thread_id}", dependencies=[Depends(authorize)])
 async def state(thread_id: str, user_id: str) -> dict[str, Any]:
+    """Возвращает состояние диалога и активное подтверждение, если planner ждёт решения."""
     with get_default_session_factory()() as session:
         row = session.scalar(select(PlannerRun).where(
             PlannerRun.user_id == user_id, PlannerRun.thread_id == thread_id
@@ -120,6 +122,7 @@ async def state(thread_id: str, user_id: str) -> dict[str, Any]:
 
 @app.delete("/thread/{thread_id}", dependencies=[Depends(authorize)])
 async def clear(thread_id: str, user_id: str) -> dict[str, str]:
+    """Удаляет состояние planner и связанный временный диалог executor."""
     with get_default_session_factory()() as session:
         row = session.scalar(select(PlannerRun).where(
             PlannerRun.user_id == user_id, PlannerRun.thread_id == thread_id
@@ -201,16 +204,19 @@ async def _stream(thread_id: str, body: ChatRequest, resume: ResumeRequest | Non
 
 @app.post("/chat/{thread_id}", dependencies=[Depends(authorize)])
 async def chat(thread_id: str, body: ChatRequest):
+    """Принимает запрос пользователя и потоково возвращает ответ planner и executor."""
     return await _stream(thread_id, body)
 
 
 @app.post("/resume/{thread_id}", dependencies=[Depends(authorize)])
 async def resume(thread_id: str, body: ResumeRequest):
+    """Передаёт решение пользователя по подтверждению и потоково возвращает продолжение."""
     return await _stream(thread_id, ChatRequest(user_id=body.user_id, text="resume"), body)
 
 
 @app.post("/memory/{memory_id}", dependencies=[Depends(authorize)])
 async def memory_choice(memory_id: str, body: MemoryChoice):
+    """Сохраняет предложенный кейс в память или отклоняет его по выбору пользователя."""
     found = await resolve_memory_choice(body.user_id, memory_id, body.save)
     if not found:
         raise HTTPException(status_code=404, detail="Memory choice is expired or already handled")

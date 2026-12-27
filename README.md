@@ -85,9 +85,11 @@ uv venv && uv pip install -r requirements.txt
 uv run python check_env.py
 ```
 
-## Локальный Telegram-бот
+## Запуск Telegram-бота с моменто и langfuse
 
-Инструкция по подключению BotFather, PostgreSQL и запуску polling находится в [docs/telegram.md](docs/telegram.md).
+```bash
+docker compose -f docker-compose.yml -f docker-compose.agent.yml -f docker-compose.override.yml --profile planner --profile logs up -d
+```
 
 ## Запуск агента и Telegram отдельно
 
