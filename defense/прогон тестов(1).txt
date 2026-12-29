@@ -1,0 +1,25 @@
+============================================================================ short test summary info ============================================================================= 
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_first_available_slot_after_9am]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[schedule_event_n_days_from_now]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_slot_and_schedule]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[find_gap_and_add_event]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[move_event_without_changing_others]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[do_not_create_overlapping_event]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_and_task]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[shorten_lunch_and_schedule_meeting]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_task_with_deadline]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[complete_named_task]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[change_task_deadline]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[list_tasks_without_changes]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_on_not_exist_day]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_event_at_workday_start]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[rename_event_keep_time]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[add_explicit_event_tag]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[reschedule_event_to_another_day]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[reject_overlapping_reschedule]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[show_free_slots_no_mutation]
+PASSED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[create_two_tasks_and_event]
+FAILED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[replace_old_task_with_new] - AssertionError: Database state differs for replace_old_task_with_new:
+FAILED tests/memento_eval/test_live_scenarios.py::test_scenario_reaches_expected_database_state[complex_rearrangement_of_day] - AssertionError: Database state differs for complex_rearrangement_of_day:
+============================================================= 2 failed, 20 passed, 22 warnings in 425.02s (0:07:05) ============================================================== 
+PS D:\Dima\3University\llm\llm-agent-F>
