@@ -103,8 +103,18 @@ async def _idle_case_sweeper(idle_seconds: int) -> None:
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    """Проверяет доступность Planner API и сообщает адрес executor API."""
-    return {"status": "ok", "executor": os.getenv("AGENT_API_URL", "http://agent-api:8000")}
+    """Проверяет Planner API и доступность executor API."""
+    executor_url = os.getenv("AGENT_API_URL", "http://agent-api:8000").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+            response = await client.get(f"{executor_url}/health")
+            response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Agent API is unavailable at {executor_url}: {error}",
+        ) from error
+    return {"status": "ok", "executor": executor_url}
 
 
 @app.get("/state/{thread_id}", dependencies=[Depends(authorize)])
@@ -191,7 +201,11 @@ async def _stream(thread_id: str, body: ChatRequest, resume: ResumeRequest | Non
             elif isinstance(error, httpx.HTTPStatusError):
                 message = f"Agent API returned HTTP {error.response.status_code}. Check agent-api logs."
             elif isinstance(error, httpx.RequestError):
-                message = "Planner could not reach agent-api. Check AGENT_API_URL and container health."
+                executor_url = os.getenv("AGENT_API_URL", "http://agent-api:8000").rstrip("/")
+                message = (
+                    f"Planner could not reach agent-api at {executor_url}: {error}. "
+                    "Check AGENT_API_URL and agent-api container health."
+                )
             else:
                 details = str(error).strip()
                 message = f"Planner failed ({type(error).__name__}): {details[:300]}"

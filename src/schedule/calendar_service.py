@@ -12,10 +12,13 @@ logger = logging.getLogger("app.schedule.calendar")
 
 
 def _numeric_id(event_id: str) -> int:
-    prefix, value = event_id.strip().split("-", maxsplit=1)
-    if prefix != "ev" or not value.isdigit():
-        raise ValueError(f"Invalid event id: {event_id!r}")
-    return int(value)
+    parts = event_id.strip().split("-", maxsplit=1)
+    if len(parts) != 2 or parts[0] != "ev" or not parts[1].isdigit():
+        raise ValueError(
+            f"Некорректный ID события {event_id!r}. Ожидается формат ev-01; "
+            "сначала вызовите calendar_search_schedule, чтобы получить существующий ID."
+        )
+    return int(parts[1])
 
 
 class CalendarService:

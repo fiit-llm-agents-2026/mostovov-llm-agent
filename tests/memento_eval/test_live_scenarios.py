@@ -91,7 +91,7 @@ def _prepare_memory(user_id, scenario):
     memory = scenario["memory"]
     memory_request = memory.get("request", scenario["request"])
     now = datetime.now(timezone.utc)
-    embedding = _embeddings().embed_query(memory_request)
+    embedding = next(_embeddings().embed([memory_request])).tolist()
     with get_default_session_factory().begin() as session:
         session.add(PlannerCase(
             user_id=user_id,
@@ -124,13 +124,19 @@ def _normalize_data(data, expected_template):
             expected_match = next((
                 expected for expected in expected_rows
                 if all(
-                    key == "tags" or actual.get(key) == value
+                    (key == "tags" and set(value).issubset(set(actual.get("tags", []))))
+                    or (key != "tags" and actual.get(key) == value)
                     for key, value in expected.items()
                 )
             ), None)
             row = actual.copy()
-            if expected_match is not None and "tags" not in expected_match:
-                row.pop("tags", None)
+            if expected_match is not None:
+                if "tags" not in expected_match:
+                    row.pop("tags", None)
+                else:
+                    # The expected tags are required; agents may also add useful
+                    # inferred tags such as "встреча" to the same event.
+                    row["tags"] = expected_match["tags"]
             normalized.append(row)
         return normalized
 

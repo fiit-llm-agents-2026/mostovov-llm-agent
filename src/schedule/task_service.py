@@ -13,10 +13,13 @@ logger = logging.getLogger("app.schedule.tasks")
 
 
 def _numeric_id(task_id: str) -> int:
-    prefix, value = task_id.strip().split("-", maxsplit=1)
-    if prefix != "task" or not value.isdigit():
-        raise ValueError(f"Invalid task id: {task_id!r}")
-    return int(value)
+    parts = task_id.strip().split("-", maxsplit=1)
+    if len(parts) != 2 or parts[0] != "task" or not parts[1].isdigit():
+        raise ValueError(
+            f"Некорректный ID задачи {task_id!r}. Ожидается формат task-01; "
+            "сначала вызовите task_list, чтобы получить существующий ID."
+        )
+    return int(parts[1])
 
 
 class TaskService:
@@ -32,7 +35,7 @@ class TaskService:
             with session_scope(self._session_factory) as session:
                 parent_numeric_id = _numeric_id(parent_id) if parent_id else None
                 if parent_numeric_id is not None and TaskRepository(session, self._user_id).get(parent_numeric_id) is None:
-                    return f"Ошибка: родительская задача {parent_id!r} не найдена."
+                    return f"Ошибка: родительская задача {parent_id!r} не найдена среди ваших задач. Вызовите task_list и передайте ID из результата."
                 task = Task(
                     user_id=self._user_id,
                     title=title.strip(),
@@ -66,7 +69,7 @@ class TaskService:
             repository = TaskRepository(session, self._user_id)
             task = repository.get(numeric_id)
             if task is None:
-                return f"Ошибка: Задача с ID '{task_id}' не найдена."
+                return f"Ошибка: задача {task_id!r} не найдена среди ваших задач. Вызовите task_list и передайте ID из результата."
             task.status = "completed"
             subtasks = repository.children(numeric_id)
             completed_count = 0
@@ -84,7 +87,7 @@ class TaskService:
             repository = TaskRepository(session, self._user_id)
             task = repository.get(numeric_id)
             if task is None:
-                return f"Ошибка: Задача с ID '{task_id}' не найдена."
+                return f"Ошибка: задача {task_id!r} не найдена среди ваших задач. Вызовите task_list и передайте ID из результата."
             if title is not None:
                 task.title = title.strip()
             if description is not None:
@@ -96,7 +99,7 @@ class TaskService:
                 if new_parent_id == numeric_id:
                     return "Ошибка: задача не может быть родителем самой себе."
                 if new_parent_id is not None and repository.get(new_parent_id) is None:
-                    return f"Ошибка: родительская задача {parent_id!r} не найдена."
+                    return f"Ошибка: родительская задача {parent_id!r} не найдена среди ваших задач. Вызовите task_list и передайте ID из результата."
                 task.parent_id = new_parent_id
             return f"Успех: Задача {task.public_id} успешно обновлена."
 
@@ -106,7 +109,7 @@ class TaskService:
             repository = TaskRepository(session, self._user_id)
             task = repository.get(numeric_id)
             if task is None:
-                return f"Ошибка: Задача с ID '{task_id}' не найдена для удаления."
+                return f"Ошибка: задача {task_id!r} не найдена среди ваших задач. Вызовите task_list и передайте ID из результата."
             title, public_id = task.title, task.public_id
             for subtask in repository.children(numeric_id):
                 subtask.parent_id = None
@@ -131,7 +134,7 @@ class TaskService:
         with session_scope(self._session_factory) as session:
             task = TaskRepository(session, self._user_id).get(_numeric_id(task_id))
             if task is None:
-                return f"Ошибка: Задача с ID '{task_id}' не найдена."
+                return f"Ошибка: задача {task_id!r} не найдена среди ваших задач. Вызовите task_list и передайте ID из результата."
             return json.dumps({
                 "id": task.public_id, "title": task.title, "description": task.description,
                 "deadline": task.deadline.isoformat() if task.deadline else None,
